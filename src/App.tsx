@@ -1,15 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import {
-useMutation,
-useQuery,
-useQueryClient,
-} from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { FIELDS } from "./fields";
 import {
   listListings,
   getFarm,
-  setAvailability,
-  deleteListing,
   type Listing,
   type Farm,
   type ListingsResponse,
@@ -33,6 +27,7 @@ type Unit,
 import { useLang, LangToggle, type Lang } from "./i18n";
 import { StoryViewer, type FarmStory } from "./StoryViewer";
 import { APP_CONFIG, whatsappPostUrl } from "./config";
+import { extractOwnerCode, makeOwnerCode, parseOwnerCode } from "./ownerCrypto";
 import heroImg from "./assets/hero.webp";
 
 type View =
@@ -43,10 +38,10 @@ type View =
 
 type BottomTab = "goods" | "map" | "farmdex" | "account";
 
-// Input limits mirroring the (legacy) action schemas — in this static
-// export they are plain attributes from ./fields (the artifact stamps
-// the same values with its build-time macro); all data flows through
+// Build-time input limits from the (legacy) action schemas — the macro
+// only stamps maxLength/min onto inputs; all data still flows through
 // the direct Supabase client in supabaseApi.ts, never through actions.
+// The GitHub Pages export replaces these spreads with plain attributes.
 
 /**
  * Top crop pills for the map home: SMALL, slim, tight white pills (4px
@@ -383,6 +378,175 @@ function placeShareUrl(farm: Farm, lang: Lang): string {
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }
 
+/**
+ * Per-listing "Mark as sold out" / "Mark back in stock" request link. This does NOT
+ * change the listing — there is deliberately no in-app availability
+ * toggle (a competitor could flip anyone's listing). It only opens
+ * WhatsApp to the admin receiving number (APP_CONFIG.whatsappPostingNumber)
+ * with a pre-filled message naming this exact listing (crop, farm,
+ * price) PLUS ONE code only, labelled "ID:": the farm's phone + this
+ * listing's ID, lightly scrambled with a secret word so it just looks
+ * like a random ID (see ownerCrypto.ts — basic obfuscation, deliberately
+ * not real encryption). That scrambled code serves AS the listing's ID
+ * in the message — there is no separate plain "Listing ID" line — and
+ * the admin unscrambles it in the hidden decoder (#/admin/decode) to
+ * recover BOTH the farm phone and the listing ID — the phone is
+ * compared with the WhatsApp sender's number before updating Supabase
+ * by hand.
+ */
+function stockRequestMessage(
+  listing: Listing,
+  lang: Lang,
+  ownerCode: string,
+): string {
+  const farm = listing.farm;
+  const crop = productName(listing, lang);
+  const price = `₹${listing.priceInr.toLocaleString("en-IN")}/${unitPer(listing.unit as Unit, lang)}`;
+  // The label stays "ID:" in both languages so the admin (and the
+  // decoder's extractor) always finds the same line. Pardha's call
+  // (2026-11-29): the scrambled code IS the listing's ID — it carries
+  // the listing ID inside it, so it is labelled simply "ID:".
+  const codeLine = ownerCode ? `\nID: ${ownerCode}` : "";
+  return listing.soldOut
+    ? lang === "en"
+      ? `Back in stock — please mark this item available again\nCrop: ${crop}\nFarm: ${farm.farmerName}\nPrice: ${price}${codeLine}`
+      : `మళ్ళీ స్టాక్ వచ్చింది — దయచేసి ఈ వస్తువును మళ్ళీ అందుబాటులో ఉన్నట్లు గుర్తించండి\nపంట: ${crop}\nపొలం: ${farm.farmerName}\nధర: ${price}${codeLine}`
+    : lang === "en"
+      ? `Sold out — please mark this item sold out\nCrop: ${crop}\nFarm: ${farm.farmerName}\nPrice: ${price}${codeLine}`
+      : `అయిపోయింది — దయచేసి ఈ వస్తువును అయిపోయినట్లు గుర్తించండి\nపంట: ${crop}\nపొలం: ${farm.farmerName}\nధర: ${price}${codeLine}`;
+}
+
+/** Synchronous wa.me link for a stock request — no async step, ever. */
+function stockRequestUrl(
+  listing: Listing,
+  lang: Lang,
+  ownerCode: string,
+): string {
+  const number = APP_CONFIG.whatsappPostingNumber.replace(/\D/g, "");
+  const text = encodeURIComponent(stockRequestMessage(listing, lang, ownerCode));
+  return number
+    ? `https://wa.me/${number}?text=${text}`
+    : `https://wa.me/?text=${text}`;
+}
+
+/**
+ * Action pill on each listing card — deliberately worded as an ACTION
+ * ("Mark as sold out" / "Mark back in stock"), never as a status, so it
+ * can't be confused with the green/red availability badge near the
+ * price (the one status shown on the card). It is a plain WhatsApp link
+ * to the admin (see stockRequestUrl) — tapping it changes nothing in
+ * the app or in Supabase.
+ */
+function StockRequestButton({ listing }: { listing: Listing }) {
+  const { lang, L } = useLang();
+  const soldOut = listing.soldOut;
+  // The href is COMPLETE the moment the card renders. The Owner code
+  // is a synchronous XOR scramble (ownerCrypto.ts) — plain JavaScript,
+  // no WebCrypto, no async — so it is computed right here during
+  // render and baked into the anchor href before anyone taps. Tapping
+  // is a plain anchor navigation, so WhatsApp always opens: there is
+  // no async step between the tap and the navigation that could
+  // swallow it. (The earlier version was a <button> that awaited RSA
+  // encryption and then called window.open — by then the tap's
+  // user-activation had expired, so the browser silently blocked the
+  // popup and NOTHING happened; on the plain-http live site
+  // crypto.subtle doesn't even exist.) If the scramble somehow fails,
+  // the href falls back to the plain message with no code line —
+  // never a dead tap.
+  let ownerCode = "";
+  try {
+    ownerCode = makeOwnerCode(listing.farm.phone, listing.id);
+  } catch {
+    ownerCode = "";
+  }
+  const href = stockRequestUrl(listing, lang, ownerCode);
+  const [showFallback, setShowFallback] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const plainMessage = stockRequestMessage(listing, lang, ownerCode);
+  const copyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(plainMessage);
+      setCopied(true);
+    } catch {
+      // Clipboard is also blocked in insecure contexts — the textarea
+      // below stays selectable so the message can be copied by hand.
+    }
+  };
+
+  return (
+    <>
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener"
+        onClick={(e) => e.stopPropagation()}
+        aria-label={
+          soldOut
+            ? L(
+                `${productName(listing, lang)} మళ్ళీ అందుబాటులో ఉందని WhatsApp లో చెప్పండి`,
+                `Ask on WhatsApp to mark ${listing.productEn} back in stock`,
+              )
+            : L(
+                `${productName(listing, lang)} అయిపోయిందని WhatsApp లో చెప్పండి`,
+                `Ask on WhatsApp to mark ${listing.productEn} as sold out`,
+              )
+        }
+        className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-sm font-bold text-[var(--leaf)] shadow-sm ring-1 ring-[var(--leaf)]/40"
+      >
+        <WhatsAppGlyph size={14} color="#25d366" />
+        {soldOut
+          ? L("మళ్ళీ అందుబాటులో ఉందని చెప్పండి", "Mark back in stock")
+          : L("అయిపోయిందని చెప్పండి", "Mark as sold out")}
+      </a>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setShowFallback((v) => !v);
+        }}
+        aria-expanded={showFallback}
+        aria-label={L(
+          "WhatsApp తెరుచుకోకపోతే సందేశం కాపీ చేయండి",
+          "WhatsApp didn't open? Copy the message instead",
+        )}
+        className="text-xs font-semibold text-[var(--dim)] underline underline-offset-2"
+      >
+        {L("తెరుచుకోలేదా?", "Didn't open?")}
+      </button>
+      {showFallback && (
+        <div
+          className="w-full rounded-xl bg-[var(--surface-alt)] p-3"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <p className="text-xs font-semibold text-[var(--dim)]">
+            {L(
+              "WhatsApp తెరుచుకోకపోతే, ఈ సందేశాన్ని కాపీ చేసి మీరే పంపండి:",
+              "If WhatsApp didn't open, copy this message and send it yourself:",
+            )}
+          </p>
+          <textarea
+            readOnly
+            value={plainMessage}
+            rows={5}
+            aria-label={L("WhatsApp సందేశం", "WhatsApp message")}
+            className="mt-2 w-full rounded-lg bg-white p-2 text-xs text-[var(--text)] ring-1 ring-[var(--border)]"
+          />
+          <button
+            type="button"
+            onClick={copyMessage}
+            className="mt-2 rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-white"
+          >
+            {copied
+              ? L("కాపీ అయింది ✓", "Copied ✓")
+              : L("సందేశం కాపీ చేయండి", "Copy message")}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** Round share button used on cards — shares via WhatsApp. */
 function ShareButton({
   href,
@@ -579,20 +743,28 @@ function ListingCard({
           </a>
         )}
       </div>
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onOpenFarm(farm.id);
-        }}
-        aria-label={L(
-          `${farm.farmerName} పొలంలో అన్నీ చూడండి`,
-          `See everything at ${farm.farmerName}'s farm`,
-        )}
-        className="mt-2 w-full text-right text-sm font-bold text-[var(--accent)]"
+      <div
+        className="mt-2.5 flex flex-wrap items-center justify-between gap-2"
+        onClick={(e) => e.stopPropagation()}
       >
-        {L("ఈ పొలంలో అన్నీ చూడండి →", "See everything at this farm →")}
-      </button>
+        {/* Per-crop stock request — a WhatsApp link to the admin only;
+            it never changes the listing in the app (see stockRequestUrl). */}
+        <StockRequestButton listing={listing} />
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenFarm(farm.id);
+          }}
+          aria-label={L(
+            `${farm.farmerName} పొలంలో అన్నీ చూడండి`,
+            `See everything at ${farm.farmerName}'s farm`,
+          )}
+          className="text-right text-sm font-bold text-[var(--accent)]"
+        >
+          {L("ఈ పొలంలో అన్నీ చూడండి →", "See everything at this farm →")}
+        </button>
+      </div>
     </article>
   );
 }
@@ -1990,37 +2162,25 @@ function HomeView({
 function FarmDetailView({
   farmId,
   goHome,
-  goAdd,
 }: {
   farmId: string;
   goHome: () => void;
-  goAdd: (farmId: string, farmName: string) => void;
 }) {
+  // READ-ONLY for every visitor (security fix, 2026-11-29): this page
+  // used to carry public "Available today" / "Sold out" / "Back on
+  // sale" toggle buttons and a "Remove" (delete) button under every
+  // listing — with no login, ANY visitor (including a competitor)
+  // could mark another farmer's crop sold out, put it back on sale, or
+  // delete it. All of those controls are gone. A listing's availability
+  // now changes only two ways: it is "available today" for the day it
+  // was posted/confirmed, or the farm's owner asks on WhatsApp and the
+  // pilot admin updates it directly in Supabase. Supabase RLS was
+  // tightened the same way (see SUPABASE-SETUP.sql): the public app can
+  // read + post new rows, never update or delete existing ones.
   const { lang, L } = useLang();
-  const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["farm", farmId],
     queryFn: () => getFarm({ farmId }),
-  });
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-
-  const availability = useMutation({
-    mutationFn: async (args: {
-      listingId: string;
-      state: "available_today" | "sold_out" | "reopen";
-    }) => setAvailability(args),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["farm", farmId] });
-      queryClient.invalidateQueries({ queryKey: ["listings"] });
-    },
-  });
-  const remove = useMutation({
-    mutationFn: async (listingId: string) => deleteListing({ listingId }),
-    onSuccess: () => {
-      setConfirmDeleteId(null);
-      queryClient.invalidateQueries({ queryKey: ["farm", farmId] });
-      queryClient.invalidateQueries({ queryKey: ["listings"] });
-    },
   });
 
   const farm = query.data?.farm ?? null;
@@ -2231,59 +2391,13 @@ function FarmDetailView({
                   </div>
 
                   <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--border)] pt-3">
-                    {!listing.soldOut && !listing.availableToday && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          availability.mutate({
-                            listingId: listing.id,
-                            state: "available_today",
-                          })
-                        }
-                        aria-label={L(
-                          `${productName(listing, lang)} ఈరోజు ఉందని పెట్టండి`,
-                          `Mark ${listing.productEn} as available today`,
-                        )}
-                        className="rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-sm font-bold text-white"
-                      >
-                        {L("✓ ఈరోజు ఉంది", "✓ Available today")}
-                      </button>
-                    )}
-                    {!listing.soldOut ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          availability.mutate({
-                            listingId: listing.id,
-                            state: "sold_out",
-                          })
-                        }
-                        aria-label={L(
-                          `${productName(listing, lang)} అయిపోయిందని పెట్టండి`,
-                          `Mark ${listing.productEn} as sold out`,
-                        )}
-                        className="rounded-full bg-[var(--surface-alt)] px-3.5 py-1.5 text-sm font-bold text-[var(--text)]"
-                      >
-                        {L("అయిపోయింది", "Sold out")}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          availability.mutate({
-                            listingId: listing.id,
-                            state: "reopen",
-                          })
-                        }
-                        aria-label={L(
-                          `${productName(listing, lang)} మళ్ళీ అమ్మకానికి పెట్టండి`,
-                          `Put ${listing.productEn} back on sale`,
-                        )}
-                        className="rounded-full bg-[var(--surface-alt)] px-3.5 py-1.5 text-sm font-bold text-[var(--text)]"
-                      >
-                        {L("మళ్ళీ అమ్మకానికి", "Back on sale")}
-                      </button>
-                    )}
+                    {/* Actions on a listing here: Share, plus a per-crop
+                        "Mark as sold out" / "Mark back in stock" action
+                        pill that ONLY opens WhatsApp to the admin
+                        (stockRequestUrl) — there is still no in-app
+                        sold-out / back-on-sale toggle and no remove
+                        button, so no visitor can change another farmer's
+                        listing (see FarmDetailView). */}
                     <a
                       href={listingShareUrl(listing, lang)}
                       target="_blank"
@@ -2296,31 +2410,7 @@ function FarmDetailView({
                     >
                       {L("↗️ పంచుకోండి", "↗️ Share")}
                     </a>
-                    {confirmDeleteId === listing.id ? (
-                      <button
-                        type="button"
-                        onClick={() => remove.mutate(listing.id)}
-                        aria-label={L(
-                          `${productName(listing, lang)} తీసేయడం ఖాయం చేయండి`,
-                          `Confirm removing ${listing.productEn}`,
-                        )}
-                        className="rounded-full bg-[#8c2b12] px-3.5 py-1.5 text-sm font-bold text-white"
-                      >
-                        {L("ఖాయం — మళ్ళీ నొక్కండి", "Sure — tap again")}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(listing.id)}
-                        aria-label={L(
-                          `${productName(listing, lang)} తీసేయండి`,
-                          `Remove ${listing.productEn}`,
-                        )}
-                        className="rounded-full px-3.5 py-1.5 text-sm font-bold text-[var(--terra)]"
-                      >
-                        {L("తీసేయండి", "Remove")}
-                      </button>
-                    )}
+                    <StockRequestButton listing={listing} />
                   </div>
                 </div>
               ))}
@@ -2347,19 +2437,39 @@ function FarmDetailView({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => goAdd(farm.id, farm.farmerName)}
-              className="mt-5 w-full rounded-full border-2 border-dashed border-[var(--border)] px-4 py-3.5 text-base font-bold text-[var(--accent)]"
-            >
-              {L("+ ఈ పొలానికి మరో వస్తువు చేర్చండి", "+ Add another item to this farm")}
-            </button>
-            <p className="mt-2 text-center text-xs text-[var(--dim)]">
-              {L(
-                "రైతులకు: ప్రతి వస్తువు కింద ఉన్న బటన్లతో “ఈరోజు ఉంది” / “అయిపోయింది” మార్చండి — కొనేవారు వచ్చే ముందు చూస్తారు.",
-                "Farmers: use the buttons under each item to switch “Available today” / “Sold out” — buyers check before they come.",
-              )}
-            </p>
+            {/* No "add an item to this farm" button on the public farm
+                page any more: with no login, it let any visitor post
+                onto someone else's farm. Posting a NEW item to your own
+                farm still works from the Account tab / Sell flow
+                (inserts stay allowed); changing or removing an item
+                that is already up goes through WhatsApp + admin. */}
+            <div className="mt-5 rounded-[1.25rem] bg-[var(--surface-alt)] p-4 text-center ring-1 ring-black/5">
+              <p className="text-sm font-bold text-[var(--text)]">
+                {L(
+                  "మీ పొలమా? వస్తువు అయిపోయిందా, ధర మార్చాలా, తీసేయాలా?",
+                  "Your farm? Sold out, price change, or take an item down?",
+                )}
+              </p>
+              <p className="mx-auto mt-1 max-w-sm text-xs font-semibold text-[var(--dim)]">
+                {L(
+                  "ఇక్కడ ఎవరూ మీ వస్తువులను మార్చలేరు — మీరు తప్ప ఎవరూ మార్చకుండా ఉండటానికే ఈ జాగ్రత్త. మార్పు కావాలంటే WhatsApp లో చెప్పండి, మేము మీ కోసం మారుస్తాము.",
+                  "No one can change your items from this page — that's deliberate, so nobody else can change them either. Message us on WhatsApp and we'll update it for you.",
+                )}
+              </p>
+              <a
+                href={whatsappPostUrl(lang)}
+                target="_blank"
+                rel="noopener"
+                aria-label={L(
+                  "మార్పు కోసం WhatsApp లో చెప్పండి",
+                  "Ask for a change on WhatsApp",
+                )}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-sm font-extrabold text-[#14532d] shadow ring-1 ring-black/10"
+              >
+                <WhatsAppGlyph size={16} color="#25d366" />
+                WhatsApp
+              </a>
+            </div>
           </div>
         </>
       )}
@@ -2534,6 +2644,141 @@ function AccountTabView({ goSell, goFarm, goAdd }: { goSell: () => void; goFarm:
   );
 }
 
+/**
+ * Hidden admin decoder — reached ONLY via #/admin/decode (not linked
+ * from the bottom nav, home, or any public screen). Pardha pastes an
+ * Owner code from a WhatsApp sold-out / back-in-stock message plus
+ * the secret word; unscrambling happens entirely in this browser,
+ * the secret is held in memory only (never stored, never sent
+ * anywhere) and is wiped when he leaves / clears. It shows the farm
+ * phone hidden inside the code so he can compare it with the
+ * WhatsApp sender. The scramble is basic obfuscation by design (see
+ * ownerCrypto.ts) — the sender-number comparison is the real check.
+ */
+function AdminDecodeView({ goHome }: { goHome: () => void }) {
+  const { L } = useLang();
+  const [code, setCode] = useState("");
+  const [secret, setSecret] = useState("");
+  const [result, setResult] = useState<{ phone: string; listingId: string } | null>(null);
+  const [error, setError] = useState("");
+
+  const clearAll = () => {
+    setCode("");
+    setSecret("");
+    setResult(null);
+    setError("");
+  };
+
+  const decode = () => {
+    setError("");
+    setResult(null);
+    if (!code.trim()) { setError(L("ముందు ID అతికించండి.", "Paste the ID first.")); return; }
+    if (!secret.trim()) { setError(L("రహస్య పదం రాయండి.", "Type the secret word.")); return; }
+    try {
+      setResult(parseOwnerCode(extractOwnerCode(code), secret));
+    } catch {
+      setError(L("ఆ కోడ్ తెరుచుకోలేదు — కోడ్ మొత్తం కాపీ చేశారా, రహస్య పదం సరైనదేనా చూడండి.", "Couldn't unscramble that code — check the full code was copied and the secret word is right."));
+    }
+  };
+
+  return (
+    <main className="mx-auto max-w-2xl px-4 pb-10 pt-[max(1rem,env(safe-area-inset-top))]">
+      <div className="mb-3 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => { clearAll(); goHome(); }}
+          aria-label={L("వెనక్కి వెళ్ళండి", "Go back")}
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface)] text-lg font-bold text-[var(--text)] shadow-md ring-1 ring-black/5"
+        >
+          ←
+        </button>
+        <LangToggle />
+      </div>
+      <h1 className="font-display text-3xl font-extrabold text-[var(--text)]">
+        {L("🔐 ID డీకోడర్", "🔐 ID decoder")}
+      </h1>
+      <p className="mt-2 rounded-[1rem] bg-[#fff3d6] p-3 text-sm font-bold text-[#6b4e00] ring-1 ring-[#e8cf8a]">
+        {L(
+          "అడ్మిన్ కోసం మాత్రమే — ఈ పేజీని గానీ, రహస్య పదాన్ని గానీ ఎవరితోనూ పంచుకోవద్దు.",
+          "Admin only — do not share this page or the secret word with anyone.",
+        )}
+      </p>
+      <p className="mt-2 text-sm text-[var(--dim)]">
+        {L(
+          "WhatsApp సందేశంలోని “ID” ను అతికించి, రహస్య పదం రాయండి. డీకోడ్ ఈ ఫోన్‌లోనే జరుగుతుంది — రహస్య పదం ఎక్కడికీ పంపబడదు, సేవ్ అవ్వదు. వచ్చిన ఫోన్ నంబర్‌ను WhatsApp పంపినవారి నంబర్‌తో పోల్చండి: ఒకటే అయితే అతనే నిజమైన అమ్మకందారు.",
+          "Paste the “ID” from the WhatsApp message and type the secret word. Decoding happens on this phone only — the secret is never sent anywhere and never saved. Compare the phone number you get with the WhatsApp sender's number: if they match, it's the real seller.",
+        )}
+      </p>
+      <label className="mt-5 block text-sm font-bold text-[var(--text)]" htmlFor="owner-code-input">
+        {L("ID (లేదా మొత్తం WhatsApp సందేశం)", "ID (or the whole WhatsApp message)")}
+      </label>
+      <textarea
+        id="owner-code-input"
+        value={code}
+        onChange={(e) => setCode(e.target.value)}
+        rows={5}
+        placeholder={L("ID: …", "ID: …")}
+        className="mt-1 w-full rounded-[1rem] bg-white p-3 text-sm text-[var(--text)] shadow-sm ring-1 ring-[var(--border)]"
+      />
+      <label className="mt-4 block text-sm font-bold text-[var(--text)]" htmlFor="owner-secret-input">
+        {L("రహస్య పదం (సేవ్ అవ్వదు)", "Secret word (never saved)")}
+      </label>
+      <input
+        id="owner-secret-input"
+        type="password"
+        value={secret}
+        onChange={(e) => setSecret(e.target.value)}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={L("రహస్య పదం రాయండి", "Type the secret word")}
+        className="mt-1 w-full rounded-[1rem] bg-white p-3 text-sm text-[var(--text)] shadow-sm ring-1 ring-[var(--border)]"
+      />
+      {error && (
+        <p role="alert" className="mt-3 rounded-[1rem] bg-[#fde8e0] p-3 text-sm font-bold text-[#8c2b12]">
+          {error}
+        </p>
+      )}
+      {result && (
+        <div className="mt-3 rounded-[1rem] bg-[#d9f6e2] p-4 ring-1 ring-[#9ed9ae]">
+          <p className="text-sm font-bold text-[#0d6e2e]">{L("కోడ్‌లో దాగిన పొలం ఫోన్:", "Farm phone hidden in the code:")}</p>
+          <p className="font-display mt-1 text-3xl font-extrabold tracking-wide text-[#14532d]">{result.phone}</p>
+          <p className="mt-2 text-sm font-semibold text-[var(--text)]">
+            {L("వస్తువు ID:", "Listing ID:")} <span className="break-all font-mono text-xs">{result.listingId}</span>
+          </p>
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            {L(
+              "ఇప్పుడు WhatsApp పంపినవారి నంబర్ చూడండి — ఈ నంబర్‌తో సరిపోలితేనే Supabase లో మార్చండి. సరిపోలకపోతే వదిలేయండి.",
+              "Now check the WhatsApp sender's number — only update Supabase if it matches this number. If it doesn't match, ignore the request.",
+            )}
+          </p>
+        </div>
+      )}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={decode}
+          className="rounded-full bg-[#14532d] px-5 py-2.5 text-sm font-extrabold text-white shadow-md"
+        >
+          {L("🔓 డీకోడ్ చేయండి", "🔓 Decode")}
+        </button>
+        <button
+          type="button"
+          onClick={clearAll}
+          className="rounded-full bg-white px-5 py-2.5 text-sm font-bold text-[var(--leaf)] shadow-sm ring-1 ring-[var(--leaf)]/40"
+        >
+          {L("అన్నీ తుడిచేయండి", "Clear everything")}
+        </button>
+      </div>
+      <p className="mt-3 text-xs text-[var(--dim)]">
+        {L(
+          "రహస్య పదం ఒక్క చిన్న పదం మాత్రమే — అది మీకు చెప్పబడింది. పాత RSA ప్రైవేట్ కీ ఇక పనిచేయదు, దాన్ని పారేయవచ్చు.",
+          "The secret is a single short word — it was told to you when this was set up. The old RSA private key no longer works and can be thrown away.",
+        )}
+      </p>
+    </main>
+  );
+}
+
 export function App() {
   const { L } = useLang();
   const [view, setView] = useState<View>({ kind: "home" });
@@ -2543,6 +2788,27 @@ export function App() {
   // farms, instead of the map starting over with every farm.
   const [searchText, setSearchText] = useState("");
   const [mapFocusFarmId, setMapFocusFarmId] = useState<string | null>(null);
+  // Hidden admin decoder: only when the URL is #/admin/decode (or
+  // /admin/decode / ?admin=decode) — never linked from any public UI.
+  const [isAdminDecode, setIsAdminDecode] = useState<boolean>(() => {
+    try {
+      return (
+        window.location.hash.replace(/\/$/, "") === "#/admin/decode" ||
+        window.location.pathname.replace(/\/$/, "").endsWith("/admin/decode") ||
+        new URLSearchParams(window.location.search).get("admin") === "decode"
+      );
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    const onHash = () =>
+      setIsAdminDecode(
+        window.location.hash.replace(/\/$/, "") === "#/admin/decode",
+      );
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -2551,6 +2817,20 @@ export function App() {
   const goFarm = (farmId: string) => setView({ kind: "farm", farmId });
   const goSell = () => setView({ kind: "sell" });
   const changeTab = (next: BottomTab) => { setTab(next); setView({ kind: "home" }); };
+
+  if (isAdminDecode) {
+    return (
+      <div className="min-h-screen bg-[var(--bg)]">
+        <AdminDecodeView
+          goHome={() => {
+            try { window.location.hash = ""; } catch { /* ignore */ }
+            setIsAdminDecode(false);
+            setView({ kind: "home" });
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[var(--bg)]">
@@ -2610,7 +2890,6 @@ export function App() {
         <FarmDetailView
           farmId={view.farmId}
           goHome={() => setView({ kind: "home" })}
-          goAdd={(farmId, farmName) => setView({ kind: "add", farmId, farmName })}
         />
       )}
       {view.kind === "add" && (

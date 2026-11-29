@@ -16,17 +16,31 @@ export const APP_CONFIG = {
   photoBucket: "farm-photos",
   /**
    * WhatsApp number that RECEIVES farmer posts via the
-   * "WhatsApp లో పోస్ట్ చేయండి" button (Step 1 — manual WhatsApp posting).
+   * "WhatsApp లో పోస్ట్ చేయండి" button (Step 1 — manual WhatsApp posting)
+   * and the per-listing "Sold out" / "Back on stock" requests (the admin
+   * verifies the sender's number against the farm's phone, then updates
+   * Supabase by hand — the app itself never changes a listing).
    *
-   * TODO — PLACEHOLDER, NOT A REAL NUMBER: Pardha has not chosen the
-   * receiving number yet. Replace the empty string below with the
-   * chosen number in international format WITHOUT "+" or spaces,
-   * e.g. "919876543210" (91 + 10-digit mobile). This is the ONLY place
-   * the number lives — every WhatsApp-post button reads it from here.
-   * While it is empty, the button still works: it opens WhatsApp with
-   * the pre-filled Telugu message and lets the farmer pick the chat.
+   * Set by Pardha (2026-11-29): +91 9642712956, in international format
+   * WITHOUT "+" or spaces. This is the ONLY place the number lives —
+   * every WhatsApp-post / stock-request button reads it from here.
    */
-  whatsappPostingNumber: "",
+  whatsappPostingNumber: "919642712956",
+  /**
+   * Owner-code SECRET WORD — deliberately basic obfuscation, not
+   * encryption (Pardha's call, 2026-11-29). The app XOR-scrambles
+   * "farm phone|listing ID" with this word and base64s it, producing
+   * the "ID:" line in the sold-out WhatsApp message (the scrambled code
+   * serves as the listing's ID there): it just
+   * looks like a random ID, so a casual reader doesn't see a phone
+   * number. The admin types this same word into the hidden decoder
+   * (#/admin/decode) to unscramble a code and compare the phone with
+   * the WhatsApp sender. The word ships in the app by design — it is
+   * NOT real security, and the sender-number comparison is the actual
+   * check. (Replaces the old RSA-2048 public key; the RSA private key
+   * from that setup is obsolete and can be thrown away.)
+   */
+  ownerCodeSecret: "rythu",
 } as const;
 
 /** The exact pre-filled message for WhatsApp posting (Step 1), per language. */

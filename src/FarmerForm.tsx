@@ -10,8 +10,8 @@ import { AP_CENTRE, PRODUCTS, UNITS, unitLabel, type Unit } from "./data";
 import { useLang } from "./i18n";
 import { FarmMap } from "./MapView";
 
-// Input limits only (see the note in App.tsx) — data flows through
-// supabaseApi.ts directly to Supabase, not through actions.
+// Build-time input limits only (see the note in App.tsx) — data flows
+// through supabaseApi.ts directly to Supabase, not through actions.
 
 export interface PhotoState {
   dataBase64: string;
