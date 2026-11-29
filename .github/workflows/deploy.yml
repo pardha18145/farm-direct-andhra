@@ -18,7 +18,7 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment-retry.outputs.page_url || steps.deployment-retry-2.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,5 +32,32 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
+      # Workaround for actions/deploy-pages#451 (Nov 2026): deploy-pages
+      # looks the "github-pages" artifact up once, and it may not be
+      # listed yet right after the upload — the deploy then fails with
+      # "No artifacts named github-pages were found", even though the
+      # upload step succeeded. Retrying ONLY the deploy (never the
+      # upload — a second upload makes the lookup fail with multiple
+      # artifacts) after a short wait works around it. Remove once
+      # deploy-pages ships the fix (actions/deploy-pages#455).
       - id: deployment
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Wait before retrying deploy to GitHub Pages
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - id: deployment-retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Wait before second deploy retry
+        if: steps.deployment.outcome == 'failure' && steps.deployment-retry.outcome == 'failure'
+        run: sleep 60
+      - id: deployment-retry-2
+        if: steps.deployment.outcome == 'failure' && steps.deployment-retry.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+      - name: Fail if every deploy attempt failed
+        if: steps.deployment.outcome == 'failure' && steps.deployment-retry.outcome == 'failure' && steps.deployment-retry-2.outcome == 'failure'
+        run: |
+          echo "All deploy attempts failed — see the deploy-pages errors above."
+          exit 1
