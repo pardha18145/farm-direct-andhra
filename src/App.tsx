@@ -20,6 +20,8 @@ import {
 PRODUCTS,
 formatDistance,
 haversineKm,
+isMarketFarm,
+MARKET_PRICE_DATE,
 postedLabel,
 productEmoji,
 timeAgo,
@@ -376,8 +378,13 @@ function ListingCard({
           <h3 className="font-display mt-1.5 truncate text-lg font-bold leading-tight text-[var(--text)]">
             {farm.farmerName}
           </h3>
-          <div className="mt-1.5">
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <AvailabilityBadge listing={listing} today={today} />
+            {isMarketFarm(farm) && (
+              <span className="shrink-0 rounded-full bg-[#e8f5e9] px-2.5 py-1 text-xs font-bold text-[#14532d] ring-1 ring-[#14532d]/25">
+                {L("🏪 రైతు బజార్ • మార్కెట్", "🏪 Rythu Bazaar • Market")}
+              </span>
+            )}
           </div>
           <p className="mt-1.5 truncate text-sm font-semibold text-[var(--dim)]">
             <span aria-hidden>{productEmoji(listing.productEn)}</span>{" "}
@@ -387,6 +394,13 @@ function ListingCard({
               ? formatDistance(distanceKm, lang)
               : locationLine(farm, lang)}
           </p>
+          {isMarketFarm(farm) && (
+            <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+              {lang === "en"
+                ? `Prices dated ${MARKET_PRICE_DATE.en}`
+                : `ధరల తేదీ: ${MARKET_PRICE_DATE.te}`}
+            </p>
+          )}
         </div>
       </div>
 
@@ -441,6 +455,143 @@ function ListingCard({
         className="mt-2 w-full text-right text-sm font-bold text-[var(--accent)]"
       >
         {L("ఈ పొలంలో అన్నీ చూడండి →", "See everything at this farm →")}
+      </button>
+    </article>
+  );
+}
+
+/**
+ * One card for a place that has NO listings in the current view — e.g.
+ * a Rythu Bazaar whose prices aren't posted yet. Every place on the
+ * map MUST have its own card in the sheet: without one, tapping that
+ * place's pin scrolled nowhere and the sheet kept showing the only
+ * cards it had (MVP's listing cards), so every pin seemed to "open
+ * MVP". This card carries the place's own name, market label, place,
+ * phone and its own page link — never another place's listings.
+ */
+function PlaceCard({
+  farm,
+  selected,
+  distanceKm,
+  onSelectFarm,
+  onOpenFarm,
+  className,
+}: {
+  farm: Farm;
+  selected: boolean;
+  distanceKm: number | null;
+  onSelectFarm: (farmId: string) => void;
+  onOpenFarm: (farmId: string) => void;
+  className?: string;
+}) {
+  const { lang, L } = useLang();
+  const dir = directionsUrl(farm);
+  const market = isMarketFarm(farm);
+  return (
+    <article
+      data-farm-card={farm.id}
+      onClick={() => onSelectFarm(farm.id)}
+      className={`cursor-pointer rounded-[1.75rem] bg-[var(--surface)] p-3 shadow-[0_12px_32px_rgb(0_0_0/0.20)] ring-1 ring-black/5 transition-transform duration-200 ${
+        selected ? "map-selected scale-[1.02]" : ""
+      } ${className ?? ""}`}
+    >
+      <div className="flex gap-3">
+        {farm.farmPhotoUrl ? (
+          <img
+            src={farm.farmPhotoUrl}
+            alt={L(
+              `${locationLine(farm, lang)} లో ${farm.farmerName}`,
+              `${farm.farmerName} in ${locationLine(farm, lang)}`,
+            )}
+            className="h-[104px] w-[104px] shrink-0 rounded-[1.25rem] object-cover"
+            loading="lazy"
+          />
+        ) : (
+          <div className="flex h-[104px] w-[104px] shrink-0 items-center justify-center rounded-[1.25rem] bg-[var(--surface-alt)]">
+            <span aria-hidden className="text-5xl">
+              {market ? "🏪" : "🌾"}
+            </span>
+          </div>
+        )}
+        <div className="min-w-0 flex-1">
+          <h3 className="font-display truncate text-lg font-bold leading-tight text-[var(--text)]">
+            {farm.farmerName}
+          </h3>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {market && (
+              <span className="shrink-0 rounded-full bg-[#e8f5e9] px-2.5 py-1 text-xs font-bold text-[#14532d] ring-1 ring-[#14532d]/25">
+                {L("🏪 రైతు బజార్ • మార్కెట్", "🏪 Rythu Bazaar • Market")}
+              </span>
+            )}
+            <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--dim)] ring-1 ring-black/5">
+              {L("ఇంకా ఏ వస్తువులూ పెట్టలేదు", "No listings yet")}
+            </span>
+          </div>
+          <p className="mt-1.5 truncate text-sm font-semibold text-[var(--dim)]">
+            📍{" "}
+            {distanceKm !== null
+              ? formatDistance(distanceKm, lang)
+              : locationLine(farm, lang)}
+          </p>
+          <p className="mt-1 truncate text-sm font-semibold text-[var(--dim)]">
+            📞 {farm.phone}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-3 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+        <a
+          href={`tel:+91${farm.phone}`}
+          aria-label={L(
+            `${farm.farmerName} కు కాల్ చేయండి`,
+            `Call ${farm.farmerName}`,
+          )}
+          className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-3 text-center text-base font-extrabold text-white shadow-md"
+        >
+          {L("📞 కాల్ చేయి", "📞 Call")}
+        </a>
+        <a
+          href={whatsappUrl(farm.phone, lang)}
+          target="_blank"
+          rel="noopener"
+          aria-label={L(
+            `${farm.farmerName} కు WhatsApp చేయండి`,
+            `WhatsApp ${farm.farmerName}`,
+          )}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] text-lg shadow-md"
+        >
+          💬
+        </a>
+        {dir && (
+          <a
+            href={dir}
+            target="_blank"
+            rel="noopener"
+            aria-label={L(
+              `${farm.farmerName} కు దారి`,
+              `Directions to ${farm.farmerName}`,
+            )}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg shadow-md"
+          >
+            🧭
+          </a>
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenFarm(farm.id);
+        }}
+        aria-label={L(
+          `${farm.farmerName} పేజీ చూడండి`,
+          `See ${farm.farmerName}'s page`,
+        )}
+        className="mt-2 w-full text-right text-sm font-bold text-[var(--accent)]"
+      >
+        {market
+          ? L("ఈ మార్కెట్ చూడండి →", "See this market →")
+          : L("ఈ పొలం చూడండి →", "See this farm →")}
       </button>
     </article>
   );
@@ -504,34 +655,78 @@ function HomeView({
   );
   const today = query.data?.today ?? "";
 
-  const farms = useMemo(() => {
+  /** Farms that have at least one (matching) listing — drives stories. */
+  const listingFarms = useMemo(() => {
     const seen = new Map<string, Farm>();
     for (const l of listings) if (!seen.has(l.farm.id)) seen.set(l.farm.id, l.farm);
     return [...seen.values()];
   }, [listings]);
 
   /**
-   * Default map framing. The map must open ON the farms — every pin
-   * visible in the open band between the floating search bar and the
-   * collapsed bottom sheet — never on the viewer's own device location.
-   * The two real pilot farms were posted from the family's phone in
-   * Toronto (their stored GPS is 43.7232, -79.2596, village "vizag",
-   * district "Visakhapatnam"), so framing on their real coordinates is
-   * what puts both pins on screen; centring on Andhra Pradesh would
-   * leave both pins off-screen entirely. With no farms to frame, the
-   * view falls back to the Visakhapatnam area of Andhra Pradesh. A
-   * "locate me" tap (userView) is the only thing that moves the view
-   * to the device location, and only until the search changes.
+   * Every place that gets a pin and counts in the sheet header: ALL
+   * farms/markets from the data layer, including the Rythu Bazaars
+   * with no listings yet — a place must never vanish from the map just
+   * because it has nothing posted (that bug hid 11 of the 12 bazaars
+   * and left the count at "1 farm"). Falls back to the farms behind
+   * the listings while the fuller list is still loading.
+   */
+  const farms = useMemo(() => {
+    const all = query.data?.farms;
+    return all && all.length > 0 ? all : listingFarms;
+  }, [query.data, listingFarms]);
+
+  /** Sheet/header count that calls markets markets, not farms. */
+  const placesCountLabel = (list: Farm[]): string => {
+    const markets = list.filter(isMarketFarm).length;
+    const onlyFarms = list.length - markets;
+    if (markets === 0) return L(`${onlyFarms} పొలాలు`, `${onlyFarms} farms`);
+    if (onlyFarms === 0)
+      return L(`${markets} మార్కెట్లు`, `${markets} markets`);
+    return L(
+      `${onlyFarms} పొలాలు · ${markets} మార్కెట్లు`,
+      `${onlyFarms} farms · ${markets} markets`,
+    );
+  };
+
+  /**
+   * Default map framing. The map must open ON the places themselves —
+   * never on the viewer's own device location. It frames the cluster
+   * around the busiest place (the one with the most listings — MVP
+   * Rythu Bazaar in the loaded data): every market within 30 km of it
+   * fits on screen together at a city-level zoom, so all eight Vizag
+   * bazaars (MVP, Gajuwaka, Narasimha Nagar, Gopalapatnam,
+   * Kancharapalem, Seethammadhara, Pedda Waltair, Madhurawada) are
+   * visible at once instead of the whole state shrinking them into
+   * one blob because Tirupati and Guntur are also in the data.
+   * Far-away places stay one zoom-out away, and a "locate me" tap
+   * (userView) is the only thing that moves the view to the device
+   * location, and only until the search changes. With no places to
+   * frame, the view falls back to Visakhapatnam, Andhra Pradesh.
    */
   const mapView = useMemo(() => {
     if (userView) return { center: userView, zoom: 15 };
-    if (farms.length === 0)
+    const firstFarm = farms[0];
+    if (!firstFarm)
       return { center: { lat: 17.6868, lng: 83.2185 }, zoom: 11 };
+    let anchor = firstFarm;
+    let anchorListings = -1;
+    for (const f of farms) {
+      const n = listings.reduce(
+        (c, l) => (l.farm.id === f.id ? c + 1 : c),
+        0,
+      );
+      if (n > anchorListings) {
+        anchorListings = n;
+        anchor = f;
+      }
+    }
+    const cluster = farms.filter((f) => haversineKm(anchor, f) <= 30);
+    const frame = cluster.length > 0 ? cluster : [anchor];
     let minLat = Infinity;
     let maxLat = -Infinity;
     let minLng = Infinity;
     let maxLng = -Infinity;
-    for (const f of farms) {
+    for (const f of frame) {
       minLat = Math.min(minLat, f.lat);
       maxLat = Math.max(maxLat, f.lat);
       minLng = Math.min(minLng, f.lng);
@@ -554,7 +749,7 @@ function HomeView({
       Math.max(5, Math.floor(Math.log2(340 / spread))),
     );
     return { center, zoom };
-  }, [farms, userView]);
+  }, [farms, listings, userView]);
 
   // A new search reframes on the matching farms — drop any locate-me
   // override so the filtered pins are what the user sees.
@@ -575,11 +770,14 @@ function HomeView({
       Date.now() - new Date(freshest.at).getTime() < 24 * 3_600_000;
     return farms.map((f) => {
       const farmListings = listings.filter((l) => l.farm.id === f.id);
-      const first = farmListings[0];
-      const cheapestListing = farmListings.reduce<Listing | null>(
-        (m, l) => (m === null || l.priceInr < m.priceInr ? l : m),
-        null,
-      );
+      // The pin stands for ONE listing — the place's first (freshest
+      // available) one. The face photo, crop badge, initial AND the
+      // price pill all come from that same listing, so a pin can never
+      // wear another crop's price (the MVP pin showed the ₹16 potato
+      // price under a tomato badge; the tomato it stood for is ₹32).
+      // A place with no listings gets NO price pill at all.
+      const rep = farmListings[0];
+      const market = isMarketFarm(f);
       const latestAt = farmListings.reduce(
         (m, l) => (l.createdAt > m ? l.createdAt : m),
         "",
@@ -592,14 +790,18 @@ function HomeView({
         region: f.district || "Andhra Pradesh",
         lat: f.lat,
         lng: f.lng,
-        photoUrl: f.farmPhotoUrl ?? first?.photoUrl ?? null,
-        priceLabel: cheapestListing
-          ? `₹${cheapestListing.priceInr.toLocaleString("en-IN")}/${unitPer(cheapestListing.unit as Unit, lang)}`
+        photoUrl: f.farmPhotoUrl ?? rep?.photoUrl ?? null,
+        priceLabel: rep
+          ? `₹${rep.priceInr.toLocaleString("en-IN")}/${unitPer(rep.unit as Unit, lang)}`
           : undefined,
-        emoji: first ? productEmoji(first.productEn) : undefined,
+        emoji: rep
+          ? productEmoji(rep.productEn)
+          : market
+            ? "🏪"
+            : undefined,
         initial: (
-          first?.productTe ??
-          first?.productEn ??
+          rep?.productTe ??
+          rep?.productEn ??
           f.farmerName
         ).charAt(0),
         hot: farmListings.some((l) => l.availableToday && !l.soldOut),
@@ -619,7 +821,7 @@ function HomeView({
   /** Farm "stories" for the top row + viewer: photo circles, freshest first. */
   const stories = useMemo<FarmStory[]>(
     () =>
-      farms
+      listingFarms
         .map((f) => {
           const fl = listings.filter((l) => l.farm.id === f.id);
           const first = fl[0];
@@ -637,7 +839,7 @@ function HomeView({
           };
         })
         .sort((a, b) => Number(b.hot) - Number(a.hot)),
-    [farms, listings, lang],
+    [listingFarms, listings, lang],
   );
 
   const [storyFarmId, setStoryFarmId] = useState<string | null>(null);
@@ -945,6 +1147,29 @@ function HomeView({
     />
   );
 
+  /**
+   * Places with no listings in the current view. Each one still gets
+   * its OWN card in the sheet/list (see PlaceCard) so its pin tap has
+   * somewhere true to land — this is what stops every pin from
+   * appearing to open the one place that has listings (MVP).
+   */
+  const bareFarms = useMemo(() => {
+    const withListings = new Set(listings.map((l) => l.farm.id));
+    return farms.filter((f) => !withListings.has(f.id));
+  }, [farms, listings]);
+
+  const placeCardFor = (farm: Farm, className?: string) => (
+    <PlaceCard
+      key={farm.id}
+      farm={farm}
+      selected={selectedFarmId === farm.id}
+      distanceKm={buyerPos ? haversineKm(buyerPos, farm) : null}
+      onSelectFarm={handleCardSelect}
+      onOpenFarm={goFarm}
+      className={className}
+    />
+  );
+
   const storiesRow = (
     <div
       className="no-scrollbar flex gap-3 overflow-x-auto px-4 pb-1 pt-1"
@@ -1076,11 +1301,14 @@ function HomeView({
                   ? L(`${search} అమ్మే పొలాలు`, `Farms selling ${search}`)
                   : nearMe && buyerPos
                     ? L("దగ్గరలో ఉన్న పొలాలు", "Farms near you")
-                    : L("తాజా పొలాలు", "Fresh farms")}
+                    : farms.length > 0 &&
+                        farms.every(isMarketFarm)
+                      ? L("రైతు బజార్లు", "Rythu Bazaars")
+                      : L("తాజా పొలాలు", "Fresh farms")}
               </h2>
               <div className="flex shrink-0 items-center gap-2">
                 <span className="text-sm font-semibold text-[var(--dim)]">
-                  {L(`${farms.length} పొలాలు`, `${farms.length} farms`)}
+                  {placesCountLabel(farms)}
                 </span>
                 <button
                   type="button"
@@ -1166,9 +1394,21 @@ function HomeView({
               className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-[7vw] pb-1 pt-2.5 sm:px-[10vw]"
               aria-label={L("పొలాల జాబితా", "Farm list")}
             >
-              {sortedListings.map((listing) =>
-                cardFor(listing, "w-[84vw] max-w-[350px] shrink-0 snap-center"),
-              )}
+              {/* One card group per PLACE, in pin order: a place with
+                  listings shows its listing cards; a place without
+                  shows its own PlaceCard. Every pin therefore scrolls
+                  to a card that belongs to that exact place. */}
+              {farms.map((f) => {
+                const fl = sortedListings.filter((l) => l.farm.id === f.id);
+                if (fl.length === 0)
+                  return placeCardFor(
+                    f,
+                    "w-[84vw] max-w-[350px] shrink-0 snap-center",
+                  );
+                return fl.map((listing) =>
+                  cardFor(listing, "w-[84vw] max-w-[350px] shrink-0 snap-center"),
+                );
+              })}
               <div aria-hidden className="w-14 shrink-0" />
             </div>
               </div>
@@ -1285,7 +1525,7 @@ function HomeView({
             </div>
           )}
 
-          {!isEmptyMarket && !query.isPending && !query.error && listings.length === 0 && (
+          {!isEmptyMarket && !query.isPending && !query.error && listings.length === 0 && farms.length === 0 && (
             <div className="py-8 text-center">
               <p className="text-5xl" aria-hidden>🔍</p>
               <p className="font-display mt-2 text-xl font-extrabold text-[var(--text)]">
@@ -1309,19 +1549,19 @@ function HomeView({
             </div>
           )}
 
-          {listings.length > 0 && (
+          {(listings.length > 0 || bareFarms.length > 0) && (
             <>
               <h2 className="font-display text-lg font-extrabold text-[var(--text)]">
-                {L(
-                  `${farms.length} పొలాల నుండి ${listings.length} వస్తువులు`,
-                  `${listings.length} items from ${farms.length} farms`,
-                )}
+                {L(`${listings.length} వస్తువులు`, `${listings.length} items`)}
+                {" · "}
+                {placesCountLabel(farms)}
                 {nearMe && buyerPos
                   ? L(" · దగ్గరవి ముందు", " · nearest first")
                   : L(" · తాజావి ముందు", " · freshest first")}
               </h2>
               <div ref={listRef} className="mt-3 flex flex-col gap-3">
                 {sortedListings.map((listing) => cardFor(listing, "w-full"))}
+                {bareFarms.map((f) => placeCardFor(f, "w-full"))}
               </div>
 
               <div className="mt-8 rounded-[1.75rem] bg-[var(--accent)] p-5 text-center shadow-lg">
@@ -1461,6 +1701,11 @@ function FarmDetailView({
               <p className="mt-0.5 font-semibold text-white/90">
                 📍 {locationLine(farm, lang)}
               </p>
+              {isMarketFarm(farm) && (
+                <span className="mt-2 inline-block rounded-full bg-white/95 px-3 py-1 text-xs font-bold text-[#14532d] shadow">
+                  {L("🏪 రైతు బజార్ • మార్కెట్", "🏪 Rythu Bazaar • Market")}
+                </span>
+              )}
             </div>
           </div>
 
@@ -1561,7 +1806,11 @@ function FarmDetailView({
                         </span>
                       </p>
                       <p className="text-xs text-[var(--dim)]">
-                        {postedLabel(listing.createdAt, today, lang)}
+                        {isMarketFarm(farm)
+                          ? lang === "en"
+                            ? `Prices dated ${MARKET_PRICE_DATE.en}`
+                            : `ధరల తేదీ: ${MARKET_PRICE_DATE.te}`
+                          : postedLabel(listing.createdAt, today, lang)}
                       </p>
                     </div>
                   </div>
@@ -1649,12 +1898,25 @@ function FarmDetailView({
                 </div>
               ))}
               {listings.length === 0 && (
-                <p className="text-[var(--dim)]">
-                  {L(
-                    "ఇప్పుడు ఏమీ పెట్టలేదు — రైతుకు కాల్ చేసి తర్వాత ఏమి వస్తుందో అడగండి.",
-                    "Nothing posted right now — call the farmer and ask what's coming next.",
-                  )}
-                </p>
+                <div className="rounded-[1.5rem] bg-[var(--surface)] p-5 text-center shadow-[0_8px_24px_rgb(0_0_0/0.10)] ring-1 ring-black/5">
+                  <p className="text-4xl" aria-hidden>
+                    {isMarketFarm(farm) ? "🏪" : "🌾"}
+                  </p>
+                  <p className="font-display mt-2 text-lg font-extrabold text-[var(--text)]">
+                    {L("ఇంకా ఏ వస్తువులూ పెట్టలేదు", "No listings yet")}
+                  </p>
+                  <p className="mx-auto mt-1 max-w-sm text-sm text-[var(--dim)]">
+                    {isMarketFarm(farm)
+                      ? L(
+                          "ఈ రైతు బజార్ ధరలు ఇంకా పెట్టలేదు — పైన ఉన్న నంబర్‌కు కాల్ చేసి ఈరోజు ధరలు అడగండి.",
+                          "This Rythu Bazaar hasn't posted its prices yet — call the number above to ask about today's prices.",
+                        )
+                      : L(
+                          "ఇప్పుడు ఏమీ పెట్టలేదు — రైతుకు కాల్ చేసి తర్వాత ఏమి వస్తుందో అడగండి.",
+                          "Nothing posted right now — call the farmer and ask what's coming next.",
+                        )}
+                  </p>
+                </div>
               )}
             </div>
 

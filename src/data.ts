@@ -135,6 +135,27 @@ export const UNIT_PER_EN: Record<Unit, string> = {
 
 export type Lang = "te" | "en";
 
+/**
+ * True for a Rythu Bazaar row — a government farmers' MARKET, not an
+ * individual farmer's farm. Detected from the name the place was loaded
+ * with ("… Rythu Bazaar"); the UI labels these as markets everywhere.
+ */
+export function isMarketFarm(farm: { farmerName: string }): boolean {
+  return /rythu\s*bazaar/i.test(farm.farmerName);
+}
+
+/**
+ * Date of the Vizag Rythu Bazar price list the loaded market prices
+ * come from (AP Agriculture Marketing Department list for 28 Nov 2026,
+ * loaded into Supabase on 2026-11-29). Market cards show this as the
+ * price date — it is the price list's date, not the day the row was
+ * typed in, and market prices go stale daily.
+ */
+export const MARKET_PRICE_DATE = {
+  te: "28 నవంబర్ 2026",
+  en: "28 Nov 2026",
+} as const;
+
 export function unitLabel(unit: Unit, lang: Lang): string {
   return (lang === "en" ? UNIT_LABEL_EN : UNIT_LABEL)[unit];
 }

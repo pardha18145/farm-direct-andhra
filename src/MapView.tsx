@@ -89,7 +89,12 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange, c
     onUnavailableChange?.(failed);
   }, [failed, onUnavailableChange]);
 
-  const placesKey = places.map((p) => `${p.lat},${p.lng}`).join("|");
+  // Identity + coordinates + order: any change remounts the map, so the
+  // index a pin click reports always resolves against the exact places
+  // array that was mounted (a pin can never land on another place).
+  const placesKey = places
+    .map((p) => `${p.label}@${p.lat},${p.lng}`)
+    .join("|");
   const centerLat = center?.lat;
   const centerLng = center?.lng;
 

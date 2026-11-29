@@ -98,6 +98,15 @@ export interface Listing {
 
 export interface ListingsResponse {
   listings: Listing[];
+  /**
+   * EVERY farm/market place that belongs on the map — including places
+   * with no listings yet (e.g. a Rythu Bazaar whose prices aren't
+   * posted). A place must never vanish from the map or the place count
+   * just because it has nothing listed. With a search active, a place
+   * is included when it has a matching listing or its own name/place
+   * matches the search.
+   */
+  farms: Farm[];
   totalFarms: number;
   today: string;
 }
@@ -337,7 +346,28 @@ export async function listListings(args: {
     }
     out.push(listingOut(l, fo, today));
   }
-  return { listings: out, totalFarms: farmRows.length, today };
+  // All places for the map pins + place count, not just the ones behind
+  // the matched listings — a market with no listings still gets a pin.
+  const matchedFarmIds = new Set(matched.map((l) => l.farm_id));
+  const farmsOut = farmRows
+    .filter((fr) => {
+      if (districtQ && (fr.district ?? "").toLowerCase() !== districtQ)
+        return false;
+      if (terms.length === 0) return true;
+      if (matchedFarmIds.has(fr.id)) return true;
+      const place =
+        `${fr.name} ${fr.village ?? ""} ${fr.district ?? ""}`.toLowerCase();
+      return terms.some((t) => place.includes(t));
+    })
+    .map((fr) => {
+      let fo = farmOutCache.get(fr.id);
+      if (!fo) {
+        fo = farmOut(fr);
+        farmOutCache.set(fr.id, fo);
+      }
+      return fo;
+    });
+  return { listings: out, farms: farmsOut, totalFarms: farmRows.length, today };
 }
 
 export async function getFarm(args: { farmId: string }): Promise<{
