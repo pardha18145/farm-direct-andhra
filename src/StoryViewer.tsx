@@ -203,6 +203,18 @@ export function StoryViewer({
           <span className="min-w-0">
             <span className="font-display block truncate text-lg font-extrabold leading-tight text-white [text-shadow:0_1px_8px_rgb(0_0_0/0.55)]">
               {L(`రైతు: ${farm.farmerName}`, `Farmer: ${farm.farmerName}`)}
+              {farm.verified ? (
+                <span
+                  className="ml-1.5 inline-flex align-[-2px]"
+                  role="img"
+                  aria-label={L("ధృవీకరించిన రైతు", "Verified farmer")}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10" fill="#1d9e42" />
+                    <path d="M8 12.5l2.6 2.6L16.5 9" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </span>
+              ) : null}
             </span>
             <span className="block truncate text-sm font-semibold text-white/85 [text-shadow:0_1px_6px_rgb(0_0_0/0.55)]">
               {story.place} • {timeAgo(listing.createdAt, lang)}

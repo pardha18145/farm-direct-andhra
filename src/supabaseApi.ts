@@ -31,6 +31,11 @@ interface SupaFarm {
   lat: number | null;
   lng: number | null;
   photo_url: string | null;
+  /** Only ever set directly in Supabase (by the pilot team after an
+   * in-person / phone check) — the app never writes it, so a farmer
+   * cannot mark themselves verified. Column may be absent on older
+   * setups, hence optional; anything but true reads as false. */
+  verified?: boolean | null;
   created_at: string;
 }
 
@@ -77,6 +82,9 @@ export interface Farm {
   lat: number;
   lng: number;
   farmPhotoUrl: string | null;
+  /** Verified tick — true only when the pilot team set farms.verified
+   * in Supabase. Defaults false; no farm is verified yet. */
+  verified: boolean;
   createdAt: string;
 }
 
@@ -202,6 +210,7 @@ function farmOut(farm: SupaFarm): Farm {
     lat: farm.lat ?? 16.5,
     lng: farm.lng ?? 80.6,
     farmPhotoUrl: farm.photo_url,
+    verified: farm.verified === true,
     createdAt: farm.created_at,
   };
 }

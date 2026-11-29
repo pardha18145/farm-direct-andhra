@@ -12,6 +12,7 @@ import {
   deleteListing,
   type Listing,
   type Farm,
+  type ListingsResponse,
 } from "./supabaseApi";
 import { mapsDirectionsUrl } from "./map_helpers.mjs";
 import { FarmMap, type MapFarmPlace } from "./MapView";
@@ -31,7 +32,7 @@ type Unit,
 } from "./data";
 import { useLang, LangToggle, type Lang } from "./i18n";
 import { StoryViewer, type FarmStory } from "./StoryViewer";
-import { APP_CONFIG } from "./config";
+import { APP_CONFIG, whatsappPostUrl } from "./config";
 import heroImg from "./assets/hero.webp";
 
 type View =
@@ -40,7 +41,7 @@ type View =
   | { kind: "farm"; farmId: string }
   | { kind: "add"; farmId: string; farmName: string };
 
-type BottomTab = "search" | "goods" | "map" | "farmdex" | "account";
+type BottomTab = "goods" | "map" | "farmdex" | "account";
 
 // Input limits mirroring the (legacy) action schemas — in this static
 // export they are plain attributes from ./fields (the artifact stamps
@@ -175,7 +176,7 @@ function PillIcon({ name }: { name: PillIconName }) {
 }
 
 /**
- * The tight crop-pill row shared by the map home and the Search tab:
+ * The tight crop-pill row on the map home (under the top search bar):
  * slim white pills, 4px apart, dark-green line icon + label; the tapped
  * pill turns deep green with white icon/text.
  */
@@ -292,6 +293,133 @@ function whatsappUrl(
   return `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`;
 }
 
+/**
+ * Small verified tick shown next to a farm's name — ONLY when
+ * farm.verified is true (set directly in Supabase by the pilot team;
+ * the app never sets it and no farm is verified yet). Renders nothing
+ * for unverified farms, so existing cards are unchanged.
+ */
+function VerifiedTick({ farm }: { farm: Farm }) {
+  const { L } = useLang();
+  if (!farm.verified) return null;
+  return (
+    <span
+      className="ml-1.5 inline-flex shrink-0 align-[-2px]"
+      role="img"
+      aria-label={L("ధృవీకరించిన రైతు", "Verified farmer")}
+      title={L("ధృవీకరించిన రైతు", "Verified farmer")}
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="10" fill="#1d9e42" />
+        <path
+          d="M8 12.5l2.6 2.6L16.5 9"
+          fill="none"
+          stroke="#fff"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </span>
+  );
+}
+
+/** Verified pill for headers/detail — same rule as VerifiedTick. */
+function VerifiedPill({ farm }: { farm: Farm }) {
+  const { L } = useLang();
+  if (!farm.verified) return null;
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#d9f6e2] px-2.5 py-1 text-xs font-bold text-[#0d6e2e] ring-1 ring-[#1d9e42]/30">
+      ✓ {L("ధృవీకరించబడింది", "Verified")}
+    </span>
+  );
+}
+
+/** Small WhatsApp logo glyph (brand green on light, white on green). */
+function WhatsAppGlyph({
+  size = 15,
+  color = "#25d366",
+}: {
+  size?: number;
+  color?: string;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={color}
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z" />
+    </svg>
+  );
+}
+
+/**
+ * Step 1 — Share a listing/place on WhatsApp: builds a wa.me share
+ * link (no recipient — the farmer picks their own group/contact) with
+ * crop, price, farmer name, village and the farm.vertonow.in link.
+ */
+function listingShareUrl(listing: Listing, lang: Lang): string {
+  const farm = listing.farm;
+  const crop = productName(listing, lang);
+  const place = locationLine(farm, lang);
+  const price = `₹${listing.priceInr.toLocaleString("en-IN")}/${unitPer(listing.unit as Unit, lang)}`;
+  const text =
+    lang === "en"
+      ? `${crop} — ${price}\nFarmer: ${farm.farmerName}\nVillage: ${place}\nSee it here: ${APP_CONFIG.siteUrl}`
+      : `${crop} — ${price}\nరైతు: ${farm.farmerName}\nఊరు: ${place}\nఇక్కడ చూడండి: ${APP_CONFIG.siteUrl}`;
+  return `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
+function placeShareUrl(farm: Farm, lang: Lang): string {
+  const place = locationLine(farm, lang);
+  const text =
+    lang === "en"
+      ? `${farm.farmerName}\nVillage: ${place}\nSee it here: ${APP_CONFIG.siteUrl}`
+      : `${farm.farmerName}\nఊరు: ${place}\nఇక్కడ చూడండి: ${APP_CONFIG.siteUrl}`;
+  return `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
+/** Round share button used on cards — shares via WhatsApp. */
+function ShareButton({
+  href,
+  label,
+}: {
+  href: string;
+  label: string;
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener"
+      aria-label={label}
+      title={label}
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white text-lg shadow-md ring-1 ring-black/10"
+    >
+      <svg
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="#14532d"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="6" cy="12" r="2.5" />
+        <circle cx="18" cy="6" r="2.5" />
+        <circle cx="18" cy="18" r="2.5" />
+        <path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6" />
+      </svg>
+    </a>
+  );
+}
+
 function AvailabilityBadge({ listing, today }: { listing: Listing; today: string }) {
   const { L } = useLang();
   if (listing.soldOut)
@@ -377,9 +505,11 @@ function ListingCard({
           </p>
           <h3 className="font-display mt-1.5 truncate text-lg font-bold leading-tight text-[var(--text)]">
             {farm.farmerName}
+            <VerifiedTick farm={farm} />
           </h3>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <AvailabilityBadge listing={listing} today={today} />
+            <VerifiedPill farm={farm} />
             {isMarketFarm(farm) && (
               <span className="shrink-0 rounded-full bg-[#e8f5e9] px-2.5 py-1 text-xs font-bold text-[#14532d] ring-1 ring-[#14532d]/25">
                 {L("🏪 రైతు బజార్ • మార్కెట్", "🏪 Rythu Bazaar • Market")}
@@ -423,10 +553,17 @@ function ListingCard({
             `${farm.farmerName} కు WhatsApp చేయండి`,
             `WhatsApp ${farm.farmerName}`,
           )}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] text-lg shadow-md"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] shadow-md"
         >
-          💬
+          <WhatsAppGlyph size={20} color="#ffffff" />
         </a>
+        <ShareButton
+          href={listingShareUrl(listing, lang)}
+          label={L(
+            `${productName(listing, lang)} ను WhatsApp లో పంచుకోండి`,
+            `Share ${listing.productEn} on WhatsApp`,
+          )}
+        />
         {dir && (
           <a
             href={dir}
@@ -516,8 +653,10 @@ function PlaceCard({
         <div className="min-w-0 flex-1">
           <h3 className="font-display truncate text-lg font-bold leading-tight text-[var(--text)]">
             {farm.farmerName}
+            <VerifiedTick farm={farm} />
           </h3>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <VerifiedPill farm={farm} />
             {market && (
               <span className="shrink-0 rounded-full bg-[#e8f5e9] px-2.5 py-1 text-xs font-bold text-[#14532d] ring-1 ring-[#14532d]/25">
                 {L("🏪 రైతు బజార్ • మార్కెట్", "🏪 Rythu Bazaar • Market")}
@@ -558,10 +697,17 @@ function PlaceCard({
             `${farm.farmerName} కు WhatsApp చేయండి`,
             `WhatsApp ${farm.farmerName}`,
           )}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] text-lg shadow-md"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] shadow-md"
         >
-          💬
+          <WhatsAppGlyph size={20} color="#ffffff" />
         </a>
+        <ShareButton
+          href={placeShareUrl(farm, lang)}
+          label={L(
+            `${farm.farmerName} ను WhatsApp లో పంచుకోండి`,
+            `Share ${farm.farmerName} on WhatsApp`,
+          )}
+        />
         {dir && (
           <a
             href={dir}
@@ -597,6 +743,42 @@ function PlaceCard({
   );
 }
 
+/**
+ * Last-loaded home payload, cached in the browser so reopening the app
+ * paints the map + pins instantly from the cache while Supabase refreshes
+ * in the background — no hero/loading screen flash. The cache is only a
+ * paint seed: it is marked stale on read (initialDataUpdatedAt 0), so the
+ * live fetch always runs and silently replaces it. One entry per search
+ * term; a corrupt or oversized entry is simply ignored.
+ */
+const HOME_CACHE_PREFIX = "farm-direct-andhra-home:";
+
+function readHomeCache(search: string): ListingsResponse | undefined {
+  try {
+    const raw = localStorage.getItem(HOME_CACHE_PREFIX + search);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as ListingsResponse;
+    if (
+      !parsed ||
+      !Array.isArray(parsed.listings) ||
+      !Array.isArray(parsed.farms) ||
+      typeof parsed.totalFarms !== "number"
+    )
+      return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeHomeCache(search: string, data: ListingsResponse): void {
+  try {
+    localStorage.setItem(HOME_CACHE_PREFIX + search, JSON.stringify(data));
+  } catch {
+    /* storage full/blocked — the cache is best-effort only */
+  }
+}
+
 function HomeView({
   goSell,
   goFarm,
@@ -607,7 +789,7 @@ function HomeView({
 }: {
   goSell: () => void;
   goFarm: (farmId: string) => void;
-  /** Search text shared with the Search tab / crop catalogue, so a crop
+  /** Search text shared with the crop catalogue, so a crop
    * picked there opens the map already filtered to the same farms. */
   searchText: string;
   onSearchTextChange: (value: string) => void;
@@ -629,15 +811,34 @@ function HomeView({
   const [nearMe, setNearMe] = useState(false);
   const [locMsg, setLocMsg] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  // Bottom sheet: collapsed to a small peek by default (handle + header +
-  // farm count only) so the map and pins stay visible; the user expands
-  // it for the stories and farm cards and can always collapse it back.
-  const [sheetExpanded, setSheetExpanded] = useState(false);
+  // Bottom sheet, three levels: "peek" (the default — a slim strip with
+  // just the drag handle and one header row, ~60px visible above the
+  // bottom nav), "expanded" (stories + farm cards, capped below full
+  // screen) and "hidden" (sheet slid fully away; only a small tab above
+  // the bottom nav remains, so the map is completely clear).
+  const [sheetLevel, setSheetLevel] = useState<"peek" | "expanded" | "hidden">("peek");
+  const sheetExpanded = sheetLevel === "expanded";
+  const setSheetExpanded = (v: boolean | ((prev: boolean) => boolean)) => {
+    setSheetLevel((prev) => {
+      const prevExpanded = prev === "expanded";
+      const next = typeof v === "function" ? v(prevExpanded) : v;
+      return next ? "expanded" : "peek";
+    });
+  };
   // "Locate me" override: set only when the user taps the locate button.
   // The default view NEVER centres on the device location.
   const [userView, setUserView] = useState<{ lat: number; lng: number } | null>(
     null,
   );
+  // Locate-me feedback: locBusy drives the button spinner + the
+  // "Finding your location…" pill on the map; locError is a REASON code
+  // (rendered through L() so it follows the EN/TE toggle) — a failed tap
+  // must never be silent, especially on the http pilot site where
+  // browsers block geolocation outright.
+  const [locBusy, setLocBusy] = useState(false);
+  const [locError, setLocError] = useState<
+    "insecure" | "denied" | "timeout" | "unavailable" | "unsupported" | null
+  >(null);
 
   useEffect(() => {
     const t = setTimeout(() => setSearch(searchText.trim()), 300);
@@ -647,7 +848,17 @@ function HomeView({
   const query = useQuery({
     queryKey: ["listings", { search }],
     queryFn: () => listListings({ search, limit: 100 }),
+    // Paint instantly from the browser cache on open (see readHomeCache);
+    // updatedAt 0 marks it stale so Supabase refreshes in the background
+    // and the pins update silently — never a full-screen swap.
+    initialData: () => readHomeCache(search),
+    initialDataUpdatedAt: 0,
   });
+
+  // Keep the cache warm with every fresh payload for the next open.
+  useEffect(() => {
+    if (query.data && query.isSuccess) writeHomeCache(search, query.data);
+  }, [query.data, query.isSuccess, search]);
 
   const listings = useMemo(
     () => query.data?.listings ?? [],
@@ -755,6 +966,7 @@ function HomeView({
   // override so the filtered pins are what the user sees.
   useEffect(() => {
     setUserView(null);
+    setLocError(null);
   }, [search]);
 
   const places: MapFarmPlace[] = useMemo(() => {
@@ -799,10 +1011,9 @@ function HomeView({
           : market
             ? "🏪"
             : undefined,
-        initial: (
-          rep?.productTe ??
-          rep?.productEn ??
-          f.farmerName
+        initial: (lang === "en"
+          ? (rep?.productEn ?? rep?.productTe ?? f.farmerName)
+          : (rep?.productTe ?? rep?.productEn ?? f.farmerName)
         ).charAt(0),
         hot: farmListings.some((l) => l.availableToday && !l.soldOut),
         dim:
@@ -817,6 +1028,26 @@ function HomeView({
       };
     });
   }, [farms, listings, lang, L]);
+
+  /**
+   * What the map actually renders: the farm pins, plus — only after a
+   * successful locate-me tap — the viewer's own blue dot appended LAST,
+   * so farm indices (pin tap → farm) never shift. Tapping the dot
+   * resolves to no farm and is ignored by handleMapSelect.
+   */
+  const mapPlaces = useMemo<MapFarmPlace[]>(() => {
+    if (!userView) return places;
+    return [
+      ...places,
+      {
+        label: L("మీరు ఇక్కడ ఉన్నారు", "You are here"),
+        region: "Andhra Pradesh",
+        lat: userView.lat,
+        lng: userView.lng,
+        userDot: true,
+      },
+    ];
+  }, [places, userView, L]);
 
   /** Farm "stories" for the top row + viewer: photo circles, freshest first. */
   const stories = useMemo<FarmStory[]>(
@@ -861,8 +1092,18 @@ function HomeView({
   }, [listings, nearMe, buyerPos]);
 
   const isEmptyMarket = !query.isPending && !query.error && (query.data?.totalFarms ?? 0) === 0;
-  /** Immersive map stage: full-screen map, floating chrome, bottom carousel. */
-  const stage = places.length > 0 && !mapUnavailable;
+  /**
+   * Immersive map stage: full-screen map, floating chrome, bottom
+   * carousel. The stage is ALSO the first screen while the first fetch
+   * is in flight (and when it failed with nothing cached): the map
+   * shell — search bar, crop pills, bottom sheet — renders immediately
+   * with a small loading / retry note floating on the map area, so
+   * opening the app never flashes the hero + "Loading fresh produce…"
+   * page before swapping to the map.
+   */
+  const stage =
+    !mapUnavailable &&
+    (places.length > 0 || query.isPending || (query.isError && !query.data));
 
   const scrollToFarm = (farmId: string) => {
     const el = listRef.current?.querySelector(
@@ -943,40 +1184,92 @@ function HomeView({
   /**
    * "Locate me": the ONLY way the map centres on the device location,
    * and only when the user asks. Tapping again (while located) returns
-   * to the farm framing.
+   * to the farm framing. Every tap gives visible feedback — a spinner
+   * + "Finding your location…" while the browser works, the blue dot
+   * on success, and a specific, tappable-to-retry reason on failure.
+   * Browsers only allow geolocation on secure (https) contexts: on the
+   * http pilot site the request is blocked before any permission
+   * prompt, so that case gets its own honest message instead of the
+   * old silent nothing.
    */
   const locateMe = () => {
+    if (locBusy) return;
     if (userView) {
       setUserView(null);
+      setLocError(null);
+      return;
+    }
+    if (typeof window !== "undefined" && window.isSecureContext === false) {
+      setLocError("insecure");
       return;
     }
     if (!("geolocation" in navigator)) {
-      setLocMsg(L("ఈ ఫోన్ స్థానం ఇవ్వలేదు.", "This phone didn't share a location."));
-      setSheetExpanded(true);
+      setLocError("unsupported");
       return;
     }
+    setLocBusy(true);
+    setLocError(null);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const here = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         setBuyerPos(here);
         setUserView(here);
-        setLocMsg(null);
+        setLocBusy(false);
       },
-      () => {
-        setLocMsg(
-          L(
-            "స్థానం దొరకలేదు — పొలాలే చూపిస్తున్నాం.",
-            "Couldn't find your location — showing the farms.",
-          ),
-        );
-        setSheetExpanded(true);
+      (err) => {
+        setLocBusy(false);
+        if (
+          typeof window !== "undefined" &&
+          window.isSecureContext === false
+        ) {
+          setLocError("insecure");
+        } else if (err.code === err.PERMISSION_DENIED) {
+          setLocError("denied");
+        } else if (err.code === err.TIMEOUT) {
+          setLocError("timeout");
+        } else {
+          setLocError("unavailable");
+        }
       },
-      { timeout: 12000 },
+      { timeout: 12000, maximumAge: 60000 },
     );
   };
 
-  // Bottom-sheet drag: a flick up expands, a flick down collapses, and a
-  // plain tap on the handle/header toggles. Buttons inside the header
+  /** The locate failure's words, in the current language. */
+  const locErrorText = (reason: NonNullable<typeof locError>): string => {
+    switch (reason) {
+      case "insecure":
+        return L(
+          "స్థానం కోసం https కావాలి — ఈ సైట్ సర్టిఫికెట్ సిద్ధమైన తర్వాత https చిరునామాలో తెరిస్తే పనిచేస్తుంది.",
+          "Location needs a secure https connection — it will work once this site's certificate is ready and you open the https address.",
+        );
+      case "denied":
+        return L(
+          "స్థాన అనుమతి ఆఫ్‌లో ఉంది — మీ బ్రౌజర్ సెట్టింగ్‌లలో ఈ సైట్‌కు స్థానం అనుమతించి, మళ్ళీ ప్రయత్నించండి.",
+          "Location permission is off — allow location for this site in your browser settings, then try again.",
+        );
+      case "timeout":
+        return L(
+          "స్థానం కనుగొనడానికి చాలా సమయం పట్టింది — మళ్ళీ ప్రయత్నించడానికి నొక్కండి.",
+          "Finding your location took too long — tap to try again.",
+        );
+      case "unsupported":
+        return L(
+          "ఈ బ్రౌజర్ స్థానం ఇవ్వలేదు.",
+          "This browser can't share a location.",
+        );
+      default:
+        return L(
+          "మీ స్థానం ఇప్పుడు అందుబాటులో లేదు — మళ్ళీ ప్రయత్నించడానికి నొక్కండి.",
+          "Your location isn't available right now — tap to try again.",
+        );
+    }
+  };
+
+  // Bottom-sheet drag: a flick up steps the sheet up (hidden → peek →
+  // expanded), a flick down steps it down (expanded → peek → hidden),
+  // and a plain tap on the handle/header toggles peek ↔ expanded (from
+  // hidden, a tap brings back the peek). Buttons inside the header
   // (marked data-sheet-btn) keep their own behaviour.
   const sheetDrag = useRef<{ startY: number; moved: boolean } | null>(null);
   const onSheetPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -992,9 +1285,13 @@ function HomeView({
     if (!d) return;
     if ((e.target as HTMLElement).closest("[data-sheet-btn]")) return;
     const dy = e.clientY - d.startY;
-    if (!d.moved) setSheetExpanded((v) => !v);
-    else if (dy < -30) setSheetExpanded(true);
-    else if (dy > 30) setSheetExpanded(false);
+    if (!d.moved) {
+      setSheetLevel((prev) => (prev === "expanded" ? "peek" : "expanded"));
+    } else if (dy < -30) {
+      setSheetLevel((prev) => (prev === "hidden" ? "peek" : "expanded"));
+    } else if (dy > 30) {
+      setSheetLevel((prev) => (prev === "expanded" ? "peek" : "hidden"));
+    }
   };
 
   // Voice search for the mic in the search bar (Web Speech API where the
@@ -1225,14 +1522,78 @@ function HomeView({
       <div className="pastel-map relative h-[100dvh] overflow-hidden">
         <div className="absolute inset-0">
           <FarmMap
-            places={places}
+            places={mapPlaces}
             selectSignal={selectSignal}
             onSelect={handleMapSelect}
             onUnavailableChange={setMapUnavailable}
             center={mapView.center}
             zoom={mapView.zoom}
+            emptyText=""
           />
         </div>
+        {/* First-load state floats ON the map as a small pill — the map
+            shell above and below stays put, so there is no full-screen
+            loading page and no swap when the pins arrive. With cached
+            data these never appear at all (data is already present). */}
+        {query.isPending && places.length === 0 && (
+          <div className="pointer-events-none absolute inset-x-0 top-[38%] z-10 flex justify-center">
+            <span className="flex items-center gap-2 rounded-full bg-[var(--glass)] px-4 py-2 text-sm font-bold text-[var(--text)] shadow-[0_10px_28px_rgb(0_0_0/0.25)] ring-1 ring-black/5 backdrop-blur-md">
+              <span
+                aria-hidden
+                className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--accent)] border-t-transparent"
+              />
+              {L("పంటలు వస్తున్నాయి…", "Loading produce…")}
+            </span>
+          </div>
+        )}
+        {query.isError && !query.data && (
+          <div className="absolute inset-x-0 top-[38%] z-10 flex justify-center px-4">
+            <button
+              type="button"
+              onClick={() => query.refetch()}
+              className="rounded-full bg-[var(--glass)] px-5 py-2.5 text-sm font-bold text-[var(--text)] shadow-[0_10px_28px_rgb(0_0_0/0.25)] ring-1 ring-black/5 backdrop-blur-md"
+            >
+              {L(
+                "లోడ్ కాలేదు — మళ్ళీ ప్రయత్నించడానికి నొక్కండి",
+                "Couldn't load — tap to retry",
+              )}
+            </button>
+          </div>
+        )}
+        {/* Locate-me feedback floats ON the map, under the search bar:
+            a spinner pill while the browser looks for the device, and —
+            on failure — the exact reason as a pill that retries the
+            lookup when tapped. A failed tap is never silent. */}
+        {locBusy && (
+          <div className="pointer-events-none absolute inset-x-0 top-[8.75rem] z-20 flex justify-center px-4">
+            <span className="flex items-center gap-2 rounded-full bg-[var(--glass)] px-4 py-2 text-sm font-bold text-[var(--text)] shadow-[0_10px_28px_rgb(0_0_0/0.25)] ring-1 ring-black/5 backdrop-blur-md">
+              <span
+                aria-hidden
+                className="h-4 w-4 animate-spin rounded-full border-2 border-[#2563eb] border-t-transparent"
+              />
+              {L("మీ స్థానం కనుగొంటోంది…", "Finding your location…")}
+            </span>
+          </div>
+        )}
+        {!locBusy && locError && (
+          <div className="absolute inset-x-0 top-[8.75rem] z-20 flex justify-center px-4">
+            <button
+              type="button"
+              onClick={locateMe}
+              aria-label={`${locErrorText(locError)} ${L("మళ్ళీ ప్రయత్నించండి", "Try again")}`}
+              className="flex max-w-md items-center gap-2.5 rounded-3xl bg-[var(--glass)] px-4 py-2.5 text-left text-[13px] font-semibold leading-snug text-[var(--text)] shadow-[0_10px_28px_rgb(0_0_0/0.25)] ring-1 ring-black/5 backdrop-blur-md"
+            >
+              <span aria-hidden className="shrink-0 text-base">📍</span>
+              <span className="min-w-0">{locErrorText(locError)}</span>
+              <span
+                aria-hidden
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-base font-bold text-white"
+              >
+                ↻
+              </span>
+            </button>
+          </div>
+        )}
         {/* Search-only top (Google-Maps-style, light): one white rounded
             search bar — colourful pin, mic, round farm profile photo —
             with the EN/TE toggle beside it, and the tight white crop
@@ -1245,27 +1606,34 @@ function HomeView({
           </div>
         </div>
 
-        {/* Collapsible bottom sheet. Collapsed (the default) it is only a
-            small peek — drag handle, "తాజా పొలాలు" header and farm count,
-            ~90px visible above the floating bottom nav — so most of the
-            map and both farm pins stay on screen. Tapping the
-            handle/header or the chevron, or dragging up, expands it to
-            the stories + farm cards (capped well below full screen);
-            dragging down or tapping again collapses it back. It can
-            never take over the whole screen. */}
+        {/* Collapsible bottom sheet, three levels. "peek" (the default)
+            is a slim strip — drag handle + one header row, ~60px visible
+            above the floating bottom nav — so most of the map and the
+            farm pins stay on screen. Tapping the handle/header or the
+            chevron, or dragging up, expands it to the stories + farm
+            cards (capped well below full screen). Dragging down steps it
+            back to the peek, and dragging down again (or the ✕ button)
+            hides it almost entirely: the panel slides away and only a
+            small tab above the bottom nav remains to bring it back. It
+            can never take over the whole screen. */}
         <div className="sheet-up absolute inset-x-0 bottom-0 z-20">
           {/* Locate-me + sell ride just above the sheet's top edge, so
               they follow it as it expands/collapses and never sit on top
-              of the pins in the middle of the map. */}
+              of the pins in the middle of the map. In the hidden level
+              they stay put at the peek position, so the one locate
+              control is always reachable. */}
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-30 flex items-end justify-between px-3 pb-3">
             <button
               type="button"
               onClick={locateMe}
               aria-pressed={userView !== null}
+              aria-busy={locBusy}
               aria-label={
-                userView
-                  ? L("పొలాల దగ్గరకు తిరిగి వెళ్ళండి", "Back to the farms")
-                  : L("నా స్థానం చూపించండి", "Show my location")
+                locBusy
+                  ? L("మీ స్థానం కనుగొంటోంది…", "Finding your location…")
+                  : userView
+                    ? L("పొలాల దగ్గరకు తిరిగి వెళ్ళండి", "Back to the farms")
+                    : L("నా స్థానం చూపించండి", "Show my location")
               }
               className={`pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full text-xl shadow-[0_12px_28px_rgb(0_0_0/0.35)] ring-1 ring-black/10 ${
                 userView
@@ -1273,7 +1641,14 @@ function HomeView({
                   : "bg-white text-[#14532d]"
               }`}
             >
-              🎯
+              {locBusy ? (
+                <span
+                  aria-hidden
+                  className="h-5 w-5 animate-spin rounded-full border-[3px] border-[#2563eb] border-t-transparent"
+                />
+              ) : (
+                "🎯"
+              )}
             </button>
             <button
               type="button"
@@ -1284,19 +1659,25 @@ function HomeView({
               {L("+ అమ్మండి", "+ Sell")}
             </button>
           </div>
-          <div className="relative mx-auto w-full max-w-5xl rounded-t-[2rem] bg-[#faf6ea] px-3 pb-[100px] pt-2 shadow-[0_-14px_44px_rgb(0_0_0/0.28)]">
+          <div
+            className={`relative mx-auto w-full max-w-5xl rounded-t-[2rem] bg-[#faf6ea] px-3 pt-1.5 shadow-[0_-14px_44px_rgb(0_0_0/0.28)] transition-all duration-300 ${
+              sheetLevel === "hidden"
+                ? "invisible translate-y-[110%]"
+                : "visible translate-y-0 pb-[calc(5.5rem+env(safe-area-inset-bottom))]"
+            }`}
+          >
             <div
               onPointerDown={onSheetPointerDown}
               onPointerMove={onSheetPointerMove}
               onPointerUp={onSheetPointerUp}
-              className="cursor-pointer touch-none select-none pb-1 pt-0.5"
+              className="cursor-pointer touch-none select-none pb-0.5 pt-0.5"
             >
               <div
                 aria-hidden
                 className="mx-auto h-1.5 w-12 rounded-full bg-black/15"
               />
-              <div className="mt-2 flex items-center justify-between gap-2 px-1">
-              <h2 className="font-display truncate text-lg font-extrabold text-[var(--text)]">
+              <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
+              <h2 className="font-display min-w-0 truncate text-[17px] font-extrabold text-[var(--text)]">
                 {search
                   ? L(`${search} అమ్మే పొలాలు`, `Farms selling ${search}`)
                   : nearMe && buyerPos
@@ -1305,39 +1686,31 @@ function HomeView({
                         farms.every(isMarketFarm)
                       ? L("రైతు బజార్లు", "Rythu Bazaars")
                       : L("తాజా పొలాలు", "Fresh farms")}
-              </h2>
-              <div className="flex shrink-0 items-center gap-2">
-                <span className="text-sm font-semibold text-[var(--dim)]">
+                <span className="ml-2 whitespace-nowrap text-sm font-semibold text-[var(--dim)]">
                   {placesCountLabel(farms)}
                 </span>
+              </h2>
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   data-sheet-btn
-                  onClick={toggleNearMe}
-                  aria-pressed={nearMe}
-                  aria-label={L(
-                    "నాకు దగ్గరగా ఉన్న పొలాలు చూపించండి",
-                    "Show farms near me",
-                  )}
-                  className={`flex h-10 w-10 items-center justify-center rounded-full text-lg shadow-md ring-1 ring-black/5 ${
-                    nearMe
-                      ? "bg-[var(--accent)] text-white"
-                      : "bg-[var(--surface)] text-[var(--text)]"
-                  }`}
+                  onClick={() => setSheetLevel("hidden")}
+                  aria-label={L("జాబితాను దాచండి — పూర్తి మ్యాప్ చూడండి", "Hide the list — see the full map")}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-sm font-bold text-[var(--dim)] shadow-md ring-1 ring-black/5"
                 >
-                  📍
+                  ✕
                 </button>
                 <button
                   type="button"
                   data-sheet-btn
-                  onClick={() => setSheetExpanded((v) => !v)}
+                  onClick={() => setSheetLevel(sheetExpanded ? "peek" : "expanded")}
                   aria-expanded={sheetExpanded}
                   aria-label={
                     sheetExpanded
                       ? L("జాబితాను కుదించండి — మ్యాప్ చూడండి", "Collapse the list — see the map")
                       : L("జాబితాను విస్తరించండి", "Expand the list")
                   }
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--surface)] text-base shadow-md ring-1 ring-black/5"
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-base shadow-md ring-1 ring-black/5"
                 >
                   <span
                     aria-hidden
@@ -1415,6 +1788,30 @@ function HomeView({
             </div>
           </div>
         </div>
+
+        {/* Hidden level: the sheet is gone and only this small tab floats
+            above the bottom nav — tap it to bring the peek back. */}
+        {sheetLevel === "hidden" && (
+          <div className="absolute inset-x-0 bottom-[calc(6.9rem+env(safe-area-inset-bottom))] z-20 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setSheetLevel("peek")}
+              aria-label={L("జాబితా చూపించండి", "Show the list")}
+              className="sheet-up flex items-center gap-2 rounded-full bg-[#faf6ea] py-2 pl-4 pr-3 text-sm font-extrabold text-[var(--text)] shadow-[0_12px_30px_rgb(0_0_0/0.35)] ring-1 ring-black/10"
+            >
+              <span aria-hidden className="h-1.5 w-8 rounded-full bg-black/20" />
+              {search
+                ? L(`${search} అమ్మే పొలాలు`, `Farms selling ${search}`)
+                : farms.length > 0 && farms.every(isMarketFarm)
+                  ? L("రైతు బజార్లు", "Rythu Bazaars")
+                  : L("తాజా పొలాలు", "Fresh farms")}
+              <span className="font-semibold text-[var(--dim)]">
+                {placesCountLabel(farms)}
+              </span>
+              <span aria-hidden>⌃</span>
+            </button>
+          </div>
+        )}
 
         {/* Full-screen farm story viewer (Snapchat-style) */}
         {storyFarmId !== null && (
@@ -1697,15 +2094,19 @@ function FarmDetailView({
             <div className="absolute inset-x-0 bottom-0 p-4">
               <h1 className="font-display text-3xl font-extrabold text-white drop-shadow">
                 {farm.farmerName}
+                <VerifiedTick farm={farm} />
               </h1>
               <p className="mt-0.5 font-semibold text-white/90">
                 📍 {locationLine(farm, lang)}
               </p>
-              {isMarketFarm(farm) && (
-                <span className="mt-2 inline-block rounded-full bg-white/95 px-3 py-1 text-xs font-bold text-[#14532d] shadow">
-                  {L("🏪 రైతు బజార్ • మార్కెట్", "🏪 Rythu Bazaar • Market")}
-                </span>
-              )}
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <VerifiedPill farm={farm} />
+                {isMarketFarm(farm) && (
+                  <span className="inline-block rounded-full bg-white/95 px-3 py-1 text-xs font-bold text-[#14532d] shadow">
+                    {L("🏪 రైతు బజార్ • మార్కెట్", "🏪 Rythu Bazaar • Market")}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1731,8 +2132,8 @@ function FarmDetailView({
                 aria-label={L(`${farm.farmerName} కు WhatsApp చేయండి`, `WhatsApp ${farm.farmerName}`)}
                 className="flex w-20 flex-col items-center gap-1.5"
               >
-                <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#25d366] text-2xl shadow-[0_10px_24px_rgb(0_0_0/0.25)]">
-                  💬
+                <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#25d366] shadow-[0_10px_24px_rgb(0_0_0/0.25)]">
+                  <WhatsAppGlyph size={27} color="#ffffff" />
                 </span>
                 <span className="text-xs font-bold text-[var(--text)]">
                   WhatsApp
@@ -1754,6 +2155,20 @@ function FarmDetailView({
                   </span>
                 </a>
               )}
+              <a
+                href={placeShareUrl(farm, lang)}
+                target="_blank"
+                rel="noopener"
+                aria-label={L(`${farm.farmerName} ను WhatsApp లో పంచుకోండి`, `Share ${farm.farmerName} on WhatsApp`)}
+                className="flex w-20 flex-col items-center gap-1.5"
+              >
+                <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--surface)] text-2xl shadow-[0_10px_24px_rgb(0_0_0/0.25)] ring-1 ring-black/5">
+                  ↗️
+                </span>
+                <span className="text-xs font-bold text-[var(--text)]">
+                  {L("పంచుకోండి", "Share")}
+                </span>
+              </a>
             </div>
             <p className="-mt-1 text-center text-sm text-[var(--dim)]">
               {L("మొబైల్ నంబర్:", "Mobile number:")} {farm.phone}
@@ -1869,6 +2284,18 @@ function FarmDetailView({
                         {L("మళ్ళీ అమ్మకానికి", "Back on sale")}
                       </button>
                     )}
+                    <a
+                      href={listingShareUrl(listing, lang)}
+                      target="_blank"
+                      rel="noopener"
+                      aria-label={L(
+                        `${productName(listing, lang)} ను WhatsApp లో పంచుకోండి`,
+                        `Share ${listing.productEn} on WhatsApp`,
+                      )}
+                      className="rounded-full bg-[#d9f6e2] px-3.5 py-1.5 text-sm font-bold text-[#0d6e2e]"
+                    >
+                      {L("↗️ పంచుకోండి", "↗️ Share")}
+                    </a>
                     {confirmDeleteId === listing.id ? (
                       <button
                         type="button"
@@ -1940,13 +2367,8 @@ function FarmDetailView({
   );
 }
 
-/* ---------- Floating bottom navigation (black pill, Telugu only) ---------- */
+/* ---------- Floating bottom navigation (light pill, EN/TE) ---------- */
 
-function SearchIcon() {
-  return (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.8-3.8" /></svg>
-  );
-}
 function BasketIcon() {
   return (
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 9l4-6M19 9l-4-6M3 9h18l-1.6 9.2a2 2 0 0 1-2 1.8H6.6a2 2 0 0 1-2-1.8L3 9Z" /><path d="M9 13v3M12 13v3M15 13v3" /></svg>
@@ -1972,7 +2394,7 @@ function FarmPinIcon() {
 }
 
 function BottomNav({ active, onChange }: { active: BottomTab; onChange: (tab: BottomTab) => void }) {
-  const { L } = useLang();
+  const { lang, L } = useLang();
   // The warm red-orange pill follows whichever tab is active — it is not
   // pinned to the centre map button. The bar itself is light cream
   // (no black anywhere): inactive tabs are dark green / warm grey.
@@ -2000,7 +2422,23 @@ function BottomNav({ active, onChange }: { active: BottomTab; onChange: (tab: Bo
   return (
     <nav aria-label={L("ప్రధాన మెను", "Main menu")} className="fixed inset-x-3 bottom-[max(0.7rem,env(safe-area-inset-bottom))] z-40 mx-auto w-full max-w-[540px]">
       <div className="flex items-center gap-0.5 rounded-[2.2rem] bg-[#fffdf4] px-1.5 py-1.5 shadow-[0_18px_44px_rgb(0_0_0/0.35)] ring-1 ring-black/10">
-        {side("search", L("వెతకండి", "Search"), <SearchIcon />)}
+        {/* WhatsApp slot (replaces the old duplicate Search tab — the
+            top search bar is the only search now). This is a link, not
+            a tab: tapping it opens WhatsApp with the same pre-filled
+            posting message as the WhatsApp posting pill. */}
+        <a
+          href={whatsappPostUrl(lang)}
+          target="_blank"
+          rel="noopener"
+          aria-label={L(
+            "వాట్సాప్ — మీ పంట వివరాలు WhatsApp లో పంపండి",
+            "WhatsApp — send your crop details on WhatsApp",
+          )}
+          className={`flex min-h-[58px] flex-1 flex-col items-center justify-center gap-1 rounded-full px-1 py-1.5 text-[11px] font-bold leading-none transition-all duration-200 ${pill(false)}`}
+        >
+          <WhatsAppGlyph size={24} />
+          <span className="whitespace-nowrap">{L("వాట్సాప్", "WhatsApp")}</span>
+        </a>
         {side("goods", L("పంటలు", "Crops"), <BasketIcon />)}
         <button
           type="button"
@@ -2031,34 +2469,6 @@ function TabShell({ title, sub, children }: { title: string; sub?: string; child
       </div>
       <div className="mt-4">{children}</div>
     </div>
-  );
-}
-
-function SearchTabView({ searchText, onSearchTextChange, goFarm, goMap, onShowOnMap }: { searchText: string; onSearchTextChange: (value: string) => void; goFarm: (id: string) => void; goMap: () => void; onShowOnMap: (farmId: string) => void }) {
-  const { L } = useLang();
-  const [search, setSearch] = useState(searchText.trim());
-  useEffect(() => { const t = setTimeout(() => setSearch(searchText.trim()), 300); return () => clearTimeout(t); }, [searchText]);
-  const query = useQuery({ queryKey: ["listings", { search }], queryFn: () => listListings({ search, limit: 100 }) });
-  const listings = query.data?.listings ?? [];
-  const farmCount = new Set(listings.map((l) => l.farm.id)).size;
-  const today = query.data?.today ?? "";
-  return (
-    <TabShell title={L("వెతకండి", "Search")} sub={L("పంట పేరు రాయండి — ఆ పంట అమ్మే పొలాలు కనిపిస్తాయి", "Type a crop name — farms selling it will show up")}>
-      <div className="flex items-center gap-2 rounded-full bg-[var(--surface)] py-2.5 pl-5 pr-2 shadow-md ring-1 ring-black/5">
-        <span aria-hidden className="text-xl">🔎</span>
-        <label htmlFor="tab-search-input" className="sr-only">{L("పంట వెతకండి", "Search for a crop")}</label>
-        <input {...FIELDS.listListings.search} id="tab-search-input" type="search" autoFocus placeholder={L("టమాటా, మామిడి, అరటి… వెతకండి", "Tomato, mango, banana… search")} value={searchText} onChange={(e) => onSearchTextChange(e.target.value)} className="min-w-0 flex-1 bg-transparent text-base font-semibold text-[var(--text)] outline-none placeholder:font-normal placeholder:text-[var(--dim)]" />
-        {searchText && (<button type="button" aria-label={L("శోధన తుడిచేయండి", "Clear search")} onClick={() => onSearchTextChange("")} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-sm font-bold text-[var(--text)]">✕</button>)}
-      </div>
-      <PillsRow searchText={searchText} onSearchTextChange={onSearchTextChange} />
-      <button type="button" onClick={goMap} className="mt-3 w-full rounded-full bg-[var(--accent)] px-4 py-3 text-base font-extrabold text-white shadow-md">{listings.length > 0 ? L(`🗺️ ఈ ${farmCount} పొలాలను మ్యాప్‌లో చూడండి`, `🗺️ See these ${farmCount} farms on the map`) : L("🗺️ మ్యాప్‌లో చూడండి", "🗺️ See on the map")}</button>
-      <div className="mt-5">
-        {query.isPending && <p className="py-8 text-center text-[var(--dim)]">{L("వెతుకుతోంది…", "Searching…")}</p>}
-        {query.error && (<div className="py-8 text-center"><p className="text-[var(--text)]">{L("ఇప్పుడు లోడ్ కాలేదు.", "Couldn't load just now.")}</p><button type="button" onClick={() => query.refetch()} className="mt-3 rounded-full bg-[var(--accent)] px-6 py-2.5 font-bold text-white shadow-md">{L("మళ్ళీ ప్రయత్నించండి", "Try again")}</button></div>)}
-        {!query.isPending && !query.error && listings.length === 0 && (<div className="py-8 text-center"><p className="text-5xl" aria-hidden>🔍</p><p className="font-display mt-2 text-xl font-extrabold text-[var(--text)]">{search ? L(`“${search}” కోసం ఏమీ దొరకలేదు`, `Nothing found for “${search}”`) : L("ఏమీ దొరకలేదు", "Nothing found")}</p><p className="mt-2 text-[var(--dim)]">{L("వేరే పంట పేరుతో ప్రయత్నించండి.", "Try another crop name.")}</p></div>)}
-        {listings.length > 0 && (<><p className="text-sm font-bold text-[var(--dim)]">{L(`${listings.length} వస్తువులు దొరికాయి`, `${listings.length} items found`)}</p><div className="mt-3 flex flex-col gap-3">{listings.map((l) => (<ListingCard key={l.id} listing={l} today={today} selected={false} distanceKm={null} onSelectFarm={onShowOnMap} onOpenFarm={goFarm} className="w-full" />))}</div></>)}
-      </div>
-    </TabShell>
   );
 }
 
@@ -2111,7 +2521,7 @@ function AccountTabView({ goSell, goFarm, goAdd }: { goSell: () => void; goFarm:
           <div key={f.id} className="rounded-[1.5rem] bg-[var(--surface)] p-3 shadow-sm ring-1 ring-black/5">
             <div className="flex items-center gap-3">
               {f.farmPhotoUrl ? (<img src={f.farmPhotoUrl} alt="" className="h-14 w-14 shrink-0 rounded-full object-cover" loading="lazy" />) : (<span className="font-display flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-xl font-bold text-white">{f.farmerName.charAt(0)}</span>)}
-              <div className="min-w-0 flex-1"><p className="font-display truncate text-lg font-extrabold text-[var(--text)]">{f.farmerName}</p><p className="truncate text-sm font-semibold text-[var(--dim)]">📍 {locationLine(f, lang)} · {L(`${countFor(f.id)} వస్తువులు`, `${countFor(f.id)} items`)}</p><p className="text-sm text-[var(--dim)]">{f.phone}</p></div>
+              <div className="min-w-0 flex-1"><p className="font-display truncate text-lg font-extrabold text-[var(--text)]">{f.farmerName}<VerifiedTick farm={f} /></p><p className="truncate text-sm font-semibold text-[var(--dim)]">📍 {locationLine(f, lang)} · {L(`${countFor(f.id)} వస్తువులు`, `${countFor(f.id)} items`)}</p><p className="text-sm text-[var(--dim)]">{f.phone}</p></div>
             </div>
             <div className="mt-3 flex gap-2">
               <button type="button" onClick={() => goFarm(f.id)} aria-label={L(`${f.farmerName} పొలం చూడండి`, `View ${f.farmerName}'s farm`)} className="flex-1 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-white">{L("పొలం చూడండి", "View farm")}</button>
@@ -2128,8 +2538,8 @@ export function App() {
   const { L } = useLang();
   const [view, setView] = useState<View>({ kind: "home" });
   const [tab, setTab] = useState<BottomTab>("map");
-  // One search text shared by the Search tab, the crop catalogue and the
-  // map: a crop picked in the list opens the map filtered to the same
+  // One search text shared by the top search bar, the crop catalogue and
+  // the map: a crop picked in the list opens the map filtered to the same
   // farms, instead of the map starting over with every farm.
   const [searchText, setSearchText] = useState("");
   const [mapFocusFarmId, setMapFocusFarmId] = useState<string | null>(null);
@@ -2154,14 +2564,11 @@ export function App() {
           onFocusConsumed={() => setMapFocusFarmId(null)}
         />
       )}
-      {view.kind === "home" && tab === "search" && (
-        <SearchTabView searchText={searchText} onSearchTextChange={setSearchText} goFarm={goFarm} goMap={() => setTab("map")} onShowOnMap={(farmId) => { setMapFocusFarmId(farmId); setTab("map"); }} />
-      )}
       {view.kind === "home" && tab === "goods" && (
         <GoodsTabView goFarm={goFarm} onShowOnMap={(farmId) => { setSearchText(""); setMapFocusFarmId(farmId); setTab("map"); }} />
       )}
       {view.kind === "home" && tab === "farmdex" && (
-        <FarmdexTabView onPick={(te) => { setSearchText(te); setTab("search"); }} />
+        <FarmdexTabView onPick={(te) => { setSearchText(te); setTab("map"); }} />
       )}
       {view.kind === "home" && tab === "account" && (
         <AccountTabView goSell={goSell} goFarm={goFarm} goAdd={(farmId, farmName) => setView({ kind: "add", farmId, farmName })} />

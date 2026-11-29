@@ -33,8 +33,10 @@ export interface MapFarmPlace extends PlaceRef {
   online?: boolean;
   /** True for the freshest farm (posted within the last day) — pin pulses with a sunny glow ring. */
   fresh?: boolean;
-  /** Telugu "posted … ago" label shown under the fresh pin, e.g. "2 నిమిషాల క్రితం పెట్టారు". */
+  /** "Posted … ago" label shown under the fresh pin, in the current interface language. */
   freshLabel?: string;
+  /** True for the viewer's own device location — renders as a blue dot, not a farm pin. */
+  userDot?: boolean;
 }
 
 interface MapHandle {
@@ -89,11 +91,19 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange, c
     onUnavailableChange?.(failed);
   }, [failed, onUnavailableChange]);
 
-  // Identity + coordinates + order: any change remounts the map, so the
-  // index a pin click reports always resolves against the exact places
-  // array that was mounted (a pin can never land on another place).
+  // Identity + coordinates + order + EVERYTHING the pin HTML renders:
+  // any change remounts the map, so the index a pin click reports
+  // always resolves against the exact places array that was mounted (a
+  // pin can never land on another place) — and a language switch
+  // remounts too, because the price pill ("₹32/కిలో" → "₹32/kg"), the
+  // posted-time pill and the pin initial are baked into the marker
+  // HTML at mount time. Keying only on label@coords left those strings
+  // stuck in the previous language after an EN/TE toggle.
   const placesKey = places
-    .map((p) => `${p.label}@${p.lat},${p.lng}`)
+    .map(
+      (p) =>
+        `${p.label}@${p.lat},${p.lng}#${p.photoUrl ?? ""}#${p.priceLabel ?? ""}#${p.emoji ?? ""}#${p.initial ?? ""}#${p.hot ? 1 : 0}${p.dim ? 1 : 0}${p.online ? 1 : 0}${p.fresh ? 1 : 0}#${p.freshLabel ?? ""}#${p.userDot ? 1 : 0}`,
+    )
     .join("|");
   const centerLat = center?.lat;
   const centerLng = center?.lng;
@@ -112,6 +122,11 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange, c
           : {}),
         marker: (place: PlaceRef, _index: number, selected: boolean) => {
           const p = place as MapFarmPlace;
+          if (p.userDot) {
+            // The viewer's own position: the familiar blue dot with a
+            // soft halo, never a farm pin.
+            return `<div class="udot" aria-hidden="true"><span class="udot-halo"></span><span class="udot-core"></span></div>`;
+          }
           const face = p.photoUrl
             ? `<img src="${escapeHtml(p.photoUrl)}" alt="" />`
             : `<span>${escapeHtml(p.initial ?? "🌾")}</span>`;
