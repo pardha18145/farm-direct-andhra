@@ -273,34 +273,6 @@
   }
 }
 
-/* Story viewer progress bar fill (matches the viewer's 5s slide timer). */
-@keyframes story-fill {
-  from {
-    width: 0%;
-  }
-  to {
-    width: 100%;
-  }
-}
-.story-progress {
-  animation: story-fill 5s linear forwards;
-}
-
-/* Farm story circles: sunny yellow→orange gradient ring, white inner ring. */
-.story-ring {
-  border-radius: 9999px;
-  padding: 3px;
-  background: linear-gradient(135deg, var(--turmeric), var(--sun));
-  box-shadow: 0 6px 16px rgb(0 0 0 / 0.25);
-}
-.story-ring--off {
-  background: #c9c0aa;
-  box-shadow: 0 4px 10px rgb(0 0 0 / 0.18);
-}
-.story-ring--on {
-  outline: 3px solid var(--accent);
-  outline-offset: 1px;
-}
 .fpin--on {
   transform: scale(1.22);
   z-index: 6;
@@ -355,9 +327,5 @@
   }
   .udot-halo {
     animation: none;
-  }
-  .story-progress {
-    animation: none;
-    width: 100%;
   }
 }

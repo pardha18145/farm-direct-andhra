@@ -497,30 +497,16 @@ export async function addListing(args: {
   return { listingId };
 }
 
-export async function setAvailability(args: {
-  listingId: string;
-  state: "available_today" | "sold_out" | "reopen";
-}): Promise<{ ok: true }> {
-  // Supabase's single flag: available_today true for available_today and
-  // for reopen (back on sale), false for sold_out.
-  const { error } = await supabase
-    .from("listings")
-    .update({ available_today: args.state !== "sold_out" })
-    .eq("id", args.listingId);
-  if (error) throw supaError("మార్చడం కాలేదు", "Couldn't make the change");
-  return { ok: true as const };
-}
-
-export async function deleteListing(args: {
-  listingId: string;
-}): Promise<{ ok: true }> {
-  const { error } = await supabase
-    .from("listings")
-    .delete()
-    .eq("id", args.listingId);
-  if (error) throw supaError("తీసేయడం కాలేదు", "Couldn't remove it");
-  return { ok: true as const };
-}
+/* REMOVED (security fix, 2026-11-29): setAvailability + deleteListing.
+ * They let ANY visitor flip another farmer's listing to sold out / back
+ * on sale, or delete it outright — no login, no ownership check, so a
+ * competitor could kill a farmer's sales in two taps. The client no
+ * longer exposes ANY update or delete of existing farms/listings:
+ * availability changes only when the owner asks on WhatsApp and the
+ * pilot admin edits the row directly in Supabase. SUPABASE-SETUP.sql
+ * enforces the same rule at the database (anon role: SELECT + INSERT
+ * only, no UPDATE/DELETE policies or grants), so even a hand-crafted
+ * PostgREST call from the public key cannot change an existing row. */
 
 /** Encode a File/Blob as base64 + mime type (replaces the Muse SDK helper). */
 export async function fileToBase64(

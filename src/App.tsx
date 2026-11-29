@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FIELDS } from "./fields";
 import {
@@ -25,7 +25,6 @@ unitPer,
 type Unit,
 } from "./data";
 import { useLang, LangToggle, type Lang } from "./i18n";
-import { StoryViewer, type FarmStory } from "./StoryViewer";
 import { APP_CONFIG, whatsappPostUrl } from "./config";
 import { extractOwnerCode, makeOwnerCode, parseOwnerCode } from "./ownerCrypto";
 import heroImg from "./assets/hero.webp";
@@ -983,18 +982,19 @@ function HomeView({
   const [nearMe, setNearMe] = useState(false);
   const [locMsg, setLocMsg] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  // Bottom sheet, three levels: "peek" (the default — a slim strip with
-  // just the drag handle and one header row, ~60px visible above the
-  // bottom nav), "expanded" (stories + farm cards, capped below full
-  // screen) and "hidden" (sheet slid fully away; only a small tab above
-  // the bottom nav remains, so the map is completely clear).
-  const [sheetLevel, setSheetLevel] = useState<"peek" | "expanded" | "hidden">("peek");
-  const sheetExpanded = sheetLevel === "expanded";
+  // Bottom sheet, two stages only: "open" (the expanded sheet — farm
+  // cards, capped below full screen) and "closed" (the sheet slid
+  // fully away; only a slim tab above the bottom nav remains, reading
+  // "Fresh farms • N farms • M markets ⌃", so the map stays clear).
+  // Default is closed: one tap on the tab opens the sheet, one ✕ (or a
+  // drag down, or a tap on the header) closes it — no middle stage.
+  const [sheetLevel, setSheetLevel] = useState<"open" | "closed">("closed");
+  const sheetExpanded = sheetLevel === "open";
   const setSheetExpanded = (v: boolean | ((prev: boolean) => boolean)) => {
     setSheetLevel((prev) => {
-      const prevExpanded = prev === "expanded";
+      const prevExpanded = prev === "open";
       const next = typeof v === "function" ? v(prevExpanded) : v;
-      return next ? "expanded" : "peek";
+      return next ? "open" : "closed";
     });
   };
   // "Locate me" override: set only when the user taps the locate button.
@@ -1038,7 +1038,7 @@ function HomeView({
   );
   const today = query.data?.today ?? "";
 
-  /** Farms that have at least one (matching) listing — drives stories. */
+  /** Farms that have at least one (matching) listing. */
   const listingFarms = useMemo(() => {
     const seen = new Map<string, Farm>();
     for (const l of listings) if (!seen.has(l.farm.id)) seen.set(l.farm.id, l.farm);
@@ -1220,40 +1220,6 @@ function HomeView({
       },
     ];
   }, [places, userView, L]);
-
-  /** Farm "stories" for the top row + viewer: photo circles, freshest first. */
-  const stories = useMemo<FarmStory[]>(
-    () =>
-      listingFarms
-        .map((f) => {
-          const fl = listings.filter((l) => l.farm.id === f.id);
-          const first = fl[0];
-          return {
-            farm: f,
-            listings: fl,
-            photo: f.farmPhotoUrl ?? first?.photoUrl ?? null,
-            latestAt: fl.reduce(
-              (m, l) => (l.createdAt > m ? l.createdAt : m),
-              "",
-            ),
-            place: locationLine(f, lang),
-            hot: fl.some((l) => l.availableToday && !l.soldOut),
-            allOut: fl.length > 0 && fl.every((l) => l.soldOut),
-          };
-        })
-        .sort((a, b) => Number(b.hot) - Number(a.hot)),
-    [listingFarms, listings, lang],
-  );
-
-  const [storyFarmId, setStoryFarmId] = useState<string | null>(null);
-  const [viewedStories, setViewedStories] = useState<ReadonlySet<string>>(
-    new Set(),
-  );
-  const markStoryViewed = useCallback((farmId: string) => {
-    setViewedStories((prev) =>
-      prev.has(farmId) ? prev : new Set(prev).add(farmId),
-    );
-  }, []);
 
   const sortedListings = useMemo(() => {
     if (!nearMe || !buyerPos) return listings;
@@ -1438,11 +1404,10 @@ function HomeView({
     }
   };
 
-  // Bottom-sheet drag: a flick up steps the sheet up (hidden → peek →
-  // expanded), a flick down steps it down (expanded → peek → hidden),
-  // and a plain tap on the handle/header toggles peek ↔ expanded (from
-  // hidden, a tap brings back the peek). Buttons inside the header
-  // (marked data-sheet-btn) keep their own behaviour.
+  // Bottom-sheet drag, two stages: a flick up opens the sheet, a flick
+  // down closes it, and a plain tap on the handle/header toggles
+  // open ↔ closed. The ✕ button inside the header (marked data-sheet-btn)
+  // keeps its own behaviour (it closes the sheet).
   const sheetDrag = useRef<{ startY: number; moved: boolean } | null>(null);
   const onSheetPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     sheetDrag.current = { startY: e.clientY, moved: false };
@@ -1458,11 +1423,11 @@ function HomeView({
     if ((e.target as HTMLElement).closest("[data-sheet-btn]")) return;
     const dy = e.clientY - d.startY;
     if (!d.moved) {
-      setSheetLevel((prev) => (prev === "expanded" ? "peek" : "expanded"));
+      setSheetLevel((prev) => (prev === "open" ? "closed" : "open"));
     } else if (dy < -30) {
-      setSheetLevel((prev) => (prev === "hidden" ? "peek" : "expanded"));
+      setSheetLevel("open");
     } else if (dy > 30) {
-      setSheetLevel((prev) => (prev === "expanded" ? "peek" : "hidden"));
+      setSheetLevel("closed");
     }
   };
 
@@ -1520,7 +1485,8 @@ function HomeView({
   // a colourful pin icon, the search field, a mic, and a small round
   // profile photo (the freshest farm's real photo) on the right — with
   // the EN/TE toggle beside the bar.
-  const profilePhoto = stories[0]?.photo ?? null;
+  const profilePhoto =
+    listingFarms[0]?.farmPhotoUrl ?? listings[0]?.photoUrl ?? null;
   const searchBar = (
     <div className="flex items-center gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-white py-2 pl-4 pr-2 shadow-[0_14px_36px_rgb(0_0_0/0.25)] ring-1 ring-black/10">
@@ -1639,55 +1605,6 @@ function HomeView({
     />
   );
 
-  const storiesRow = (
-    <div
-      className="no-scrollbar flex gap-3 overflow-x-auto px-4 pb-1 pt-1"
-      aria-label={L("పొలాల కథలు", "Farm stories")}
-    >
-      {stories.map(({ farm: f, photo, hot, allOut }) => (
-        <button
-          key={f.id}
-          type="button"
-          onClick={() => setStoryFarmId(f.id)}
-          aria-label={L(
-            `${f.farmerName} పొలం కథ చూడండి`,
-            `Watch ${f.farmerName}'s farm story`,
-          )}
-          className="flex w-[68px] shrink-0 flex-col items-center"
-        >
-          <span
-            className={`story-ring block ${
-              allOut || (viewedStories.has(f.id) && selectedFarmId !== f.id)
-                ? "story-ring--off"
-                : ""
-            } ${selectedFarmId === f.id ? "story-ring--on" : ""}`}
-          >
-            <span className="block rounded-full bg-white p-[2.5px]">
-              {photo ? (
-                <img
-                  src={photo}
-                  alt=""
-                  className={`h-14 w-14 rounded-full object-cover ${
-                    allOut ? "opacity-70 grayscale" : ""
-                  }`}
-                  loading="lazy"
-                />
-              ) : (
-                <span className="font-display flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-xl font-bold text-white">
-                  {f.farmerName.charAt(0)}
-                </span>
-              )}
-            </span>
-          </span>
-          <span className="mt-1 w-full truncate text-center text-[11px] font-bold text-[#2e2a20] [text-shadow:0_1px_0_rgb(255_255_255/0.65)]">
-            {f.farmerName.split(" ")[0]}
-            {hot && <span className="text-[var(--accent)]"> ●</span>}
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-
   /* ---------- Immersive map stage (Snapchat-Map style) ---------- */
   if (stage) {
     return (
@@ -1769,8 +1686,7 @@ function HomeView({
         {/* Search-only top (Google-Maps-style, light): one white rounded
             search bar — colourful pin, mic, round farm profile photo —
             with the EN/TE toggle beside it, and the tight white crop
-            pills below. No greeting, no headline, no story circles up
-            here — the farm stories live in the bottom sheet. */}
+            pills below. No greeting, no headline up here. */}
         <div className="absolute inset-x-0 top-0 z-20 pt-[max(0.6rem,env(safe-area-inset-top))]">
           <div className="mx-auto w-full max-w-3xl px-3">
             {searchBar}
@@ -1778,21 +1694,18 @@ function HomeView({
           </div>
         </div>
 
-        {/* Collapsible bottom sheet, three levels. "peek" (the default)
-            is a slim strip — drag handle + one header row, ~60px visible
-            above the floating bottom nav — so most of the map and the
-            farm pins stay on screen. Tapping the handle/header or the
-            chevron, or dragging up, expands it to the stories + farm
-            cards (capped well below full screen). Dragging down steps it
-            back to the peek, and dragging down again (or the ✕ button)
-            hides it almost entirely: the panel slides away and only a
-            small tab above the bottom nav remains to bring it back. It
-            can never take over the whole screen. */}
+        {/* Bottom sheet, two stages only. OPEN: the farm
+            cards, capped well below full screen so it never takes over
+            the map. CLOSED: the panel slides fully away and only a slim
+            tab above the bottom nav remains ("Fresh farms • … ⌃") —
+            tapping it opens the sheet. One way in, one way out: the tab
+            opens it; the ✕ button, a header tap, or a drag down closes
+            it. There is no middle peek stage and no collapse button. */}
         <div className="sheet-up absolute inset-x-0 bottom-0 z-20">
           {/* Locate-me + sell ride just above the sheet's top edge, so
-              they follow it as it expands/collapses and never sit on top
-              of the pins in the middle of the map. In the hidden level
-              they stay put at the peek position, so the one locate
+              they follow it as it opens/closes and never sit on top of
+              the pins in the middle of the map. When the sheet is closed
+              they stay put at the tab position, so the one locate
               control is always reachable. */}
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-30 flex items-end justify-between px-3 pb-3">
             <button
@@ -1833,7 +1746,7 @@ function HomeView({
           </div>
           <div
             className={`relative mx-auto w-full max-w-5xl rounded-t-[2rem] bg-[#faf6ea] px-3 pt-1.5 shadow-[0_-14px_44px_rgb(0_0_0/0.28)] transition-all duration-300 ${
-              sheetLevel === "hidden"
+              sheetLevel === "closed"
                 ? "invisible translate-y-[110%]"
                 : "visible translate-y-0 pb-[calc(5.5rem+env(safe-area-inset-bottom))]"
             }`}
@@ -1862,41 +1775,27 @@ function HomeView({
                   {placesCountLabel(farms)}
                 </span>
               </h2>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  data-sheet-btn
-                  onClick={() => setSheetLevel("hidden")}
-                  aria-label={L("జాబితాను దాచండి — పూర్తి మ్యాప్ చూడండి", "Hide the list — see the full map")}
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-sm font-bold text-[var(--dim)] shadow-md ring-1 ring-black/5"
-                >
-                  ✕
-                </button>
-                <button
-                  type="button"
-                  data-sheet-btn
-                  onClick={() => setSheetLevel(sheetExpanded ? "peek" : "expanded")}
-                  aria-expanded={sheetExpanded}
-                  aria-label={
-                    sheetExpanded
-                      ? L("జాబితాను కుదించండి — మ్యాప్ చూడండి", "Collapse the list — see the map")
-                      : L("జాబితాను విస్తరించండి", "Expand the list")
-                  }
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-base shadow-md ring-1 ring-black/5"
-                >
-                  <span
-                    aria-hidden
-                    className={`inline-block transition-transform duration-300 ${sheetExpanded ? "rotate-180" : ""}`}
+              {/* The ✕ exists only while the sheet is open — when the
+                  sheet is closed the panel is slid away, so a close
+                  button in it would be unreachable dead weight. */}
+              {sheetExpanded && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-sheet-btn
+                    onClick={() => setSheetLevel("closed")}
+                    aria-label={L("జాబితాను మూసివేయండి — పూర్తి మ్యాప్ చూడండి", "Close the list — see the full map")}
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-sm font-bold text-[var(--dim)] shadow-md ring-1 ring-black/5"
                   >
-                    ⌃
-                  </span>
-                </button>
-              </div>
+                    ✕
+                  </button>
+                </div>
+              )}
               </div>
             </div>
-            {/* Stories + cards live behind the peek: rendered only in the
-                expanded area, which animates open and is capped so the
-                sheet never covers the whole screen. */}
+            {/* Cards live in the open sheet only: the area animates
+                open and is capped so the sheet never covers the whole
+                screen. */}
             <div
               className={`grid transition-all duration-300 ${
                 sheetExpanded
@@ -1905,9 +1804,6 @@ function HomeView({
               }`}
             >
               <div className="max-h-[62dvh] min-h-0 overflow-y-auto overflow-x-hidden">
-            {/* Farm stories moved out of the top: circles sit in the sheet,
-                above the cards, and still open the full story viewer. */}
-            <div className="-mx-3 mt-1">{storiesRow}</div>
             {search && (
               <div className="mt-2 flex items-center justify-between gap-2 rounded-full bg-[var(--turmeric)]/25 py-1.5 pl-3.5 pr-1.5 ring-1 ring-[var(--turmeric)]/50">
                 <p className="min-w-0 truncate text-sm font-bold text-[var(--text)]">
@@ -1961,13 +1857,14 @@ function HomeView({
           </div>
         </div>
 
-        {/* Hidden level: the sheet is gone and only this small tab floats
-            above the bottom nav — tap it to bring the peek back. */}
-        {sheetLevel === "hidden" && (
+        {/* Closed stage: the sheet is gone and only this slim tab
+            (~40px) floats above the bottom nav — tap it to open the
+            sheet. It never covers more than a sliver of the map. */}
+        {sheetLevel === "closed" && (
           <div className="absolute inset-x-0 bottom-[calc(6.9rem+env(safe-area-inset-bottom))] z-20 flex justify-center">
             <button
               type="button"
-              onClick={() => setSheetLevel("peek")}
+              onClick={() => setSheetLevel("open")}
               aria-label={L("జాబితా చూపించండి", "Show the list")}
               className="sheet-up flex items-center gap-2 rounded-full bg-[#faf6ea] py-2 pl-4 pr-3 text-sm font-extrabold text-[var(--text)] shadow-[0_12px_30px_rgb(0_0_0/0.35)] ring-1 ring-black/10"
             >
@@ -1983,20 +1880,6 @@ function HomeView({
               <span aria-hidden>⌃</span>
             </button>
           </div>
-        )}
-
-        {/* Full-screen farm story viewer (Snapchat-style) */}
-        {storyFarmId !== null && (
-          <StoryViewer
-            stories={stories}
-            startFarmId={storyFarmId}
-            onClose={() => setStoryFarmId(null)}
-            onOpenFarm={(id) => {
-              setStoryFarmId(null);
-              goFarm(id);
-            }}
-            onViewed={markStoryViewed}
-          />
         )}
       </div>
     );
