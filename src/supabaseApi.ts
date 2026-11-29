@@ -1,0 +1,490 @@
+// Direct client-side Supabase data layer — the static-site replacement
+// for the old server actions. The browser talks straight to Supabase
+// (PostgREST + Storage) with the publishable (anon) key from config.ts —
+// never the service_role key — so this exact file runs unchanged on
+// GitHub Pages at farm.vertonow.in and inside the Muse artifact.
+// Tables: public.farms / public.listings. Photos: public farm-photos
+// bucket. A farmer posting on one phone shows up on every other phone
+// because there is no server in between any more.
+
+import { createClient } from "@supabase/supabase-js";
+import { APP_CONFIG } from "./config";
+
+export const supabase = createClient(
+  APP_CONFIG.supabaseUrl,
+  APP_CONFIG.supabaseAnonKey,
+);
+
+/* ---------- Row shapes (Supabase tables) ---------- */
+
+interface SupaFarm {
+  id: string;
+  name: string;
+  phone: string;
+  village: string | null;
+  district: string | null;
+  lat: number | null;
+  lng: number | null;
+  photo_url: string | null;
+  created_at: string;
+}
+
+interface SupaListing {
+  id: string;
+  farm_id: string;
+  product_en: string;
+  product_te: string | null;
+  price: number;
+  unit: string;
+  photo_url: string | null;
+  available_today: boolean;
+  created_at: string;
+}
+
+/* ---------- App shapes (unchanged from the server-action era) ---------- */
+
+export type Unit =
+  | "kg"
+  | "dozen"
+  | "litre"
+  | "piece"
+  | "quintal"
+  | "bunch"
+  | "bag";
+
+const UNITS: readonly string[] = [
+  "kg",
+  "dozen",
+  "litre",
+  "piece",
+  "quintal",
+  "bunch",
+  "bag",
+];
+
+export interface Farm {
+  id: string;
+  farmerName: string;
+  phone: string;
+  village: string;
+  district: string;
+  landmark: string | null;
+  lat: number;
+  lng: number;
+  farmPhotoUrl: string | null;
+  createdAt: string;
+}
+
+export interface Listing {
+  id: string;
+  farmId: string;
+  productEn: string;
+  productTe: string | null;
+  priceInr: number;
+  unit: Unit;
+  quantityText: string | null;
+  photoUrl: string | null;
+  soldOut: boolean;
+  availableToday: boolean;
+  availableDate: string | null;
+  createdAt: string;
+  farm: Farm;
+}
+
+export interface ListingsResponse {
+  listings: Listing[];
+  totalFarms: number;
+  today: string;
+}
+
+export interface PhotoInput {
+  dataBase64: string;
+  mimeType: string;
+}
+
+export interface ListingInput {
+  productEn: string;
+  productTe?: string;
+  priceInr: number;
+  unit: Unit;
+  quantityText?: string;
+  availableToday: boolean;
+  photo?: PhotoInput | null;
+}
+
+/* ---------- Helpers (ported from the old server actions) ---------- */
+
+/** Today's calendar date on the farm (Asia/Kolkata), as YYYY-MM-DD. */
+export function kolkataToday(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+/** Strip a phone number down to its last 10 digits (Indian mobile). */
+function normalisePhone(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+/** Common transliterations buyers type, mapped to the English product name. */
+const SEARCH_ALIASES: Record<string, string[]> = {
+  tomato: ["tamata", "tamatar", "tamato"],
+  onion: ["ullipaya", "ulli", "ulligadda", "pyaaz", "pyaz"],
+  banana: ["aratipandu", "arati", "kela"],
+  mango: ["mamidi", "mamidipandu", "aam"],
+  chilli: ["mirapakaya", "mirapa", "mirchi", "pachimirapakaya"],
+  coconut: ["kobbari", "kobbarikaya", "nariyal"],
+  lemon: ["nimmakaya", "nimma", "nimbu"],
+  papaya: ["boppayi", "boppayipandu", "papita"],
+  guava: ["jama", "jamapandu", "amrud"],
+  groundnut: ["verusenaga", "palli", "chenakkaya"],
+  rice: ["biyyam", "vari", "chawal"],
+  paddy: ["vari", "dhaanyam"],
+  turmeric: ["pasupu", "haldi"],
+  brinjal: ["vankaya", "baingan"],
+  potato: ["bangaladumpa", "alugadda", "alu", "aloo"],
+  drumstick: ["mulakkada", "munagakaya"],
+  okra: ["bendakaya", "bhindi", "benda"],
+  pumpkin: ["gummadikaya", "kaddu"],
+  cucumber: ["dosakaya", "kheera"],
+  watermelon: ["pucchakaya", "tarbooja"],
+  sapota: ["sapota", "chikoo", "chiku"],
+  pomegranate: ["danimma", "anar"],
+  curry: ["karivepaku"],
+  coriander: ["kothimeera", "dhaniya"],
+  egg: ["guddu", "gudlu", "anda"],
+  milk: ["paalu", "doodh"],
+  honey: ["thene", "shahad"],
+  chicken: ["kodi", "murgi"],
+};
+
+function searchTerms(query: string): string[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const terms = new Set<string>([q]);
+  for (const [en, aliases] of Object.entries(SEARCH_ALIASES)) {
+    if (en.includes(q) || q.includes(en) || aliases.some((a) => a === q)) {
+      terms.add(en);
+      for (const a of aliases) terms.add(a);
+    }
+  }
+  return [...terms];
+}
+
+function farmOut(farm: SupaFarm): Farm {
+  return {
+    id: farm.id,
+    farmerName: farm.name,
+    phone: farm.phone,
+    village: farm.village ?? "",
+    district: farm.district ?? "",
+    landmark: null,
+    lat: farm.lat ?? 16.5,
+    lng: farm.lng ?? 80.6,
+    farmPhotoUrl: farm.photo_url,
+    createdAt: farm.created_at,
+  };
+}
+
+function listingOut(listing: SupaListing, farm: Farm, today: string): Listing {
+  // Supabase keeps one freshness flag: available_today. True = available
+  // today (green); false = sold out (the farmer's "అయిపోయింది" state).
+  const available = listing.available_today === true;
+  return {
+    id: listing.id,
+    farmId: listing.farm_id,
+    productEn: listing.product_en,
+    productTe: listing.product_te,
+    priceInr: Math.round(Number(listing.price)),
+    unit: UNITS.includes(listing.unit) ? (listing.unit as Unit) : "kg",
+    quantityText: null,
+    photoUrl: listing.photo_url,
+    soldOut: !available,
+    availableToday: available,
+    availableDate: available ? today : null,
+    createdAt: listing.created_at,
+    farm,
+  };
+}
+
+function supaError(context: string): Error {
+  return new Error(
+    `${context} — కాసేపటి తర్వాత మళ్ళీ ప్రయత్నించండి.`,
+  );
+}
+
+async function fetchFarms(): Promise<SupaFarm[]> {
+  const { data, error } = await supabase
+    .from("farms")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(500);
+  if (error) throw supaError("పొలాలు లోడ్ కాలేదు");
+  return (data ?? []) as SupaFarm[];
+}
+
+async function fetchListings(): Promise<SupaListing[]> {
+  const { data, error } = await supabase
+    .from("listings")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(500);
+  if (error) throw supaError("పంటలు లోడ్ కాలేదు");
+  return (data ?? []) as SupaListing[];
+}
+
+function base64ToBytes(dataBase64: string): Uint8Array {
+  const binary = atob(dataBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Uploads already-compressed photo bytes (the form downscales to JPEG
+ * before calling this) to the farm-photos bucket and returns the public
+ * URL stored on the row — the same flow the server action used to do.
+ */
+async function uploadPhoto(
+  prefix: string,
+  photo: PhotoInput | null | undefined,
+): Promise<string | null> {
+  if (!photo) return null;
+  const extByType: Record<string, string> = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+  };
+  const ext = extByType[photo.mimeType];
+  if (!ext) throw new Error("ఫోటో JPG, PNG లేదా WebP గా ఉండాలి.");
+  const bytes = base64ToBytes(photo.dataBase64);
+  if (bytes.length === 0)
+    throw new Error("ఆ ఫోటో ఖాళీగా వచ్చింది — మళ్ళీ ఎంచుకోండి.");
+  if (bytes.length > 8 * 1024 * 1024)
+    throw new Error("ఆ ఫోటో చాలా పెద్దది — 8 MB కంటే చిన్నది ఎంచుకోండి.");
+  const path = `${prefix}/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
+  const { error } = await supabase.storage
+    .from(APP_CONFIG.photoBucket)
+    .upload(path, bytes, { contentType: photo.mimeType, upsert: true });
+  if (error)
+    throw new Error("ఫోటో చేరలేదు — నెట్ చూసి మళ్ళీ ప్రయత్నించండి.");
+  const { data } = supabase.storage
+    .from(APP_CONFIG.photoBucket)
+    .getPublicUrl(path);
+  return data.publicUrl;
+}
+
+/* ---------- Reads ---------- */
+
+export async function listListings(args: {
+  search?: string;
+  district?: string;
+  limit?: number;
+}): Promise<ListingsResponse> {
+  const search = args.search ?? "";
+  const district = args.district ?? "";
+  const limit = args.limit ?? 100;
+  const today = kolkataToday();
+  const [farmRows, listingRows] = await Promise.all([
+    fetchFarms(),
+    fetchListings(),
+  ]);
+  const farmById = new Map(farmRows.map((f) => [f.id, f]));
+  const terms = searchTerms(search);
+  const districtQ = district.trim().toLowerCase();
+  const matched = listingRows.filter((l) => {
+    const farm = farmById.get(l.farm_id);
+    if (!farm) return false;
+    if (districtQ && (farm.district ?? "").toLowerCase() !== districtQ)
+      return false;
+    if (terms.length > 0) {
+      const en = l.product_en.toLowerCase();
+      const te = (l.product_te ?? "").toLowerCase();
+      const place =
+        `${farm.village ?? ""} ${farm.district ?? ""}`.toLowerCase();
+      const hit = terms.some(
+        (t) => en.includes(t) || te.includes(t) || place.includes(t),
+      );
+      if (!hit) return false;
+    }
+    return true;
+  });
+  const rank = (l: SupaListing) => (l.available_today ? 0 : 1);
+  matched.sort((a, b) => rank(a) - rank(b));
+  const farmOutCache = new Map<string, Farm>();
+  const out: Listing[] = [];
+  for (const l of matched.slice(0, limit)) {
+    const farmRow = farmById.get(l.farm_id);
+    if (!farmRow) continue;
+    let fo = farmOutCache.get(farmRow.id);
+    if (!fo) {
+      fo = farmOut(farmRow);
+      farmOutCache.set(farmRow.id, fo);
+    }
+    out.push(listingOut(l, fo, today));
+  }
+  return { listings: out, totalFarms: farmRows.length, today };
+}
+
+export async function getFarm(args: { farmId: string }): Promise<{
+  farm: Farm | null;
+  listings: Listing[];
+  today: string;
+}> {
+  const today = kolkataToday();
+  const { data: farmRows, error } = await supabase
+    .from("farms")
+    .select("*")
+    .eq("id", args.farmId)
+    .limit(1);
+  if (error) throw supaError("పొలం లోడ్ కాలేదు");
+  const farmRow = (farmRows ?? [])[0] as SupaFarm | undefined;
+  if (!farmRow) return { farm: null, listings: [], today };
+  const fo = farmOut(farmRow);
+  const { data: listingRows, error: listError } = await supabase
+    .from("listings")
+    .select("*")
+    .eq("farm_id", args.farmId)
+    .order("created_at", { ascending: false });
+  if (listError) throw supaError("పంటలు లోడ్ కాలేదు");
+  return {
+    farm: fo,
+    listings: ((listingRows ?? []) as SupaListing[]).map((l) =>
+      listingOut(l, fo, today),
+    ),
+    today,
+  };
+}
+
+/* ---------- Writes ---------- */
+
+export async function createFarm(args: {
+  farmerName: string;
+  phone: string;
+  village?: string;
+  district?: string;
+  lat: number;
+  lng: number;
+  farmPhoto?: PhotoInput | null;
+  listings: ListingInput[];
+}): Promise<{ farmId: string; listingIds: string[] }> {
+  const phone = normalisePhone(args.phone);
+  if (!/^[6-9]\d{9}$/.test(phone))
+    throw new Error(
+      "ఇది సరైన 10 అంకెల మొబైల్ నంబర్ లా లేదు — ఒకసారి చూసి మళ్ళీ రాయండి.",
+    );
+  const farmPhotoUrl = await uploadPhoto("farms", args.farmPhoto);
+  const { data: farmRows, error } = await supabase
+    .from("farms")
+    .insert({
+      name: args.farmerName,
+      phone,
+      village: args.village || null,
+      district: args.district || null,
+      lat: args.lat,
+      lng: args.lng,
+      photo_url: farmPhotoUrl,
+    })
+    .select();
+  if (error) throw supaError("పొలం సేవ్ కాలేదు");
+  const farmId = (farmRows ?? [])[0]?.id as string | undefined;
+  if (!farmId) throw new Error("పొలం సేవ్ కాలేదు — మళ్ళీ ప్రయత్నించండి.");
+
+  const listingIds: string[] = [];
+  for (const item of args.listings) {
+    const photoUrl = await uploadPhoto("listings", item.photo);
+    const { data: rows, error: insError } = await supabase
+      .from("listings")
+      .insert({
+        farm_id: farmId,
+        product_en: item.productEn,
+        product_te: item.productTe?.trim() ? item.productTe.trim() : null,
+        price: item.priceInr,
+        unit: item.unit,
+        photo_url: photoUrl,
+        available_today: item.availableToday,
+      })
+      .select();
+    if (insError) throw supaError("వస్తువు సేవ్ కాలేదు");
+    const listingId = (rows ?? [])[0]?.id as string | undefined;
+    if (listingId) listingIds.push(listingId);
+  }
+  return { farmId, listingIds };
+}
+
+export async function addListing(args: {
+  farmId: string;
+  listing: ListingInput;
+}): Promise<{ listingId: string }> {
+  const { data: farmRows, error: farmError } = await supabase
+    .from("farms")
+    .select("id")
+    .eq("id", args.farmId)
+    .limit(1);
+  if (farmError) throw supaError("పొలం దొరకలేదు");
+  if (!(farmRows ?? [])[0]) throw new Error("ఆ పొలం దొరకలేదు.");
+  const item = args.listing;
+  const photoUrl = await uploadPhoto("listings", item.photo);
+  const { data: rows, error } = await supabase
+    .from("listings")
+    .insert({
+      farm_id: args.farmId,
+      product_en: item.productEn,
+      product_te: item.productTe?.trim() ? item.productTe.trim() : null,
+      price: item.priceInr,
+      unit: item.unit,
+      photo_url: photoUrl,
+      available_today: item.availableToday,
+    })
+    .select();
+  if (error) throw supaError("వస్తువు సేవ్ కాలేదు");
+  const listingId = (rows ?? [])[0]?.id as string | undefined;
+  if (!listingId)
+    throw new Error("వస్తువు సేవ్ కాలేదు — మళ్ళీ ప్రయత్నించండి.");
+  return { listingId };
+}
+
+export async function setAvailability(args: {
+  listingId: string;
+  state: "available_today" | "sold_out" | "reopen";
+}): Promise<{ ok: true }> {
+  // Supabase's single flag: available_today true for available_today and
+  // for reopen (back on sale), false for sold_out.
+  const { error } = await supabase
+    .from("listings")
+    .update({ available_today: args.state !== "sold_out" })
+    .eq("id", args.listingId);
+  if (error) throw supaError("మార్చడం కాలేదు");
+  return { ok: true as const };
+}
+
+export async function deleteListing(args: {
+  listingId: string;
+}): Promise<{ ok: true }> {
+  const { error } = await supabase
+    .from("listings")
+    .delete()
+    .eq("id", args.listingId);
+  if (error) throw supaError("తీసేయడం కాలేదు");
+  return { ok: true as const };
+}
+
+/** Encode a File/Blob as base64 + mime type (replaces the Muse SDK helper). */
+export async function fileToBase64(
+  file: Blob,
+): Promise<{ dataBase64: string; mimeType: string }> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(new Error("ఫోటో చదవడం కాలేదు."));
+    reader.readAsDataURL(file);
+  });
+  const dataBase64 = dataUrl.split(",")[1] ?? "";
+  return { dataBase64, mimeType: file.type || "image/jpeg" };
+}
