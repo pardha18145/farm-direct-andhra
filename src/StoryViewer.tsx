@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { UNIT_PER, productEmoji, timeAgoTe, type Unit } from "./data";
+import { unitPer, productEmoji, timeAgo, type Unit } from "./data";
+import { useLang } from "./i18n";
 import type { Listing } from "./supabaseApi";
 
 export type StoryListing = Listing;
@@ -40,6 +41,7 @@ export function StoryViewer({
   onOpenFarm: (farmId: string) => void;
   onViewed: (farmId: string) => void;
 }) {
+  const { lang, L } = useLang();
   const [farmIdx, setFarmIdx] = useState(() => {
     const i = stories.findIndex((s) => s.farm.id === startFarmId);
     return i >= 0 ? i : 0;
@@ -99,10 +101,10 @@ export function StoryViewer({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black"
+      className="fixed inset-0 z-50 bg-[#22402a]"
       role="dialog"
       aria-modal="true"
-      aria-label={`${farm.farmerName} పొలం కథ`}
+      aria-label={L(`${farm.farmerName} పొలం కథ`, `${farm.farmerName}'s farm story`)}
       onPointerDown={() => setPaused(true)}
       onPointerUp={() => setPaused(false)}
       onPointerLeave={() => setPaused(false)}
@@ -112,7 +114,10 @@ export function StoryViewer({
         <img
           key={listing.id}
           src={photo}
-          alt={`${farm.farmerName} పొలంలో ${listing.productTe ?? listing.productEn}`}
+          alt={L(
+            `${farm.farmerName} పొలంలో ${listing.productTe ?? listing.productEn}`,
+            `${listing.productEn} at ${farm.farmerName}'s farm`,
+          )}
           className="absolute inset-0 h-full w-full object-cover"
         />
       ) : (
@@ -122,18 +127,18 @@ export function StoryViewer({
           </span>
         </div>
       )}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/75" />
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0f2c18]/70 via-transparent to-[#0f2c18]/85" />
 
       {/* Tap zones: left = previous slide, right = next slide */}
       <button
         type="button"
-        aria-label="మునుపటి కథ"
+        aria-label={L("మునుపటి కథ", "Previous story")}
         onClick={goPrev}
         className="absolute left-0 top-0 z-10 h-full w-1/3 cursor-default"
       />
       <button
         type="button"
-        aria-label="తదుపరి కథ"
+        aria-label={L("తదుపరి కథ", "Next story")}
         onClick={goNext}
         className="absolute right-0 top-0 z-10 h-full w-1/3 cursor-default"
       />
@@ -144,7 +149,7 @@ export function StoryViewer({
           <button
             type="button"
             onClick={onClose}
-            aria-label="కథ మూసివేయండి"
+            aria-label={L("కథ మూసివేయండి", "Close the story")}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xl font-bold text-white [text-shadow:0_1px_6px_rgb(0_0_0/0.6)]"
           >
             ✕
@@ -174,7 +179,10 @@ export function StoryViewer({
         <button
           type="button"
           onClick={() => onOpenFarm(farm.id)}
-          aria-label={`${farm.farmerName} పొలం పేజీ తెరవండి`}
+          aria-label={L(
+            `${farm.farmerName} పొలం పేజీ తెరవండి`,
+            `Open ${farm.farmerName}'s farm page`,
+          )}
           className="mt-3 flex items-center gap-2.5 text-left"
         >
           <span className="story-ring block shrink-0">
@@ -194,10 +202,10 @@ export function StoryViewer({
           </span>
           <span className="min-w-0">
             <span className="font-display block truncate text-lg font-extrabold leading-tight text-white [text-shadow:0_1px_8px_rgb(0_0_0/0.55)]">
-              రైతు: {farm.farmerName}
+              {L(`రైతు: ${farm.farmerName}`, `Farmer: ${farm.farmerName}`)}
             </span>
             <span className="block truncate text-sm font-semibold text-white/85 [text-shadow:0_1px_6px_rgb(0_0_0/0.55)]">
-              {story.place} • {timeAgoTe(listing.createdAt)}
+              {story.place} • {timeAgo(listing.createdAt, lang)}
             </span>
           </span>
         </button>
@@ -207,30 +215,32 @@ export function StoryViewer({
       <div className="absolute inset-x-0 bottom-0 z-20 px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
         {listing.soldOut ? (
           <p className="mb-2.5 w-fit rounded-full bg-[#8c2b12] px-3.5 py-1.5 text-sm font-bold text-white">
-            ఇది అయిపోయింది
+            {L("ఇది అయిపోయింది", "This one is sold out")}
           </p>
         ) : listing.availableToday ? (
           <p className="mb-2.5 w-fit rounded-full bg-[#d9f6e2] px-3.5 py-1.5 text-sm font-bold text-[#0d6e2e]">
-            ● ఈరోజు అందుబాటులో ఉంది
+            {L("● ఈరోజు అందుబాటులో ఉంది", "● Available today")}
           </p>
         ) : null}
         <div className="flex items-stretch gap-2.5">
           <div className="flex items-center gap-1.5 rounded-full bg-[#14532d]/90 px-4 py-3 text-base font-extrabold text-white backdrop-blur-sm">
             <span>
               ₹{listing.priceInr.toLocaleString("en-IN")}/
-              {UNIT_PER[listing.unit as Unit]}
+              {unitPer(listing.unit as Unit, lang)}
             </span>
             <span aria-hidden>{productEmoji(listing.productEn)}</span>
             <span className="max-w-[7.5rem] truncate">
-              {listing.productTe ?? listing.productEn}
+              {lang === "en"
+                ? listing.productEn
+                : (listing.productTe ?? listing.productEn)}
             </span>
           </div>
           <a
             href={`tel:+91${farm.phone}`}
-            aria-label={`${farm.farmerName} కు కాల్ చేయండి`}
+            aria-label={L(`${farm.farmerName} కు కాల్ చేయండి`, `Call ${farm.farmerName}`)}
             className="flex flex-1 items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-4 py-3 text-lg font-extrabold text-white shadow-[0_10px_26px_rgb(0_0_0/0.4)]"
           >
-            📞 కాల్ చేయండి
+            {L("📞 కాల్ చేయండి", "📞 Call")}
           </a>
         </div>
       </div>

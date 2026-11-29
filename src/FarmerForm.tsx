@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { FIELDS } from "./fields";
 import {
   createFarm,
   addListing,
   fileToBase64,
 } from "./supabaseApi";
-import { AP_CENTRE, PRODUCTS, UNITS, UNIT_LABEL, type Unit } from "./data";
+import { AP_CENTRE, PRODUCTS, UNITS, unitLabel, type Unit } from "./data";
+import { useLang } from "./i18n";
+import { FarmMap } from "./MapView";
+
+// Input limits only (see the note in App.tsx) — data flows through
+// supabaseApi.ts directly to Supabase, not through actions.
 
 export interface PhotoState {
   dataBase64: string;
@@ -59,6 +65,7 @@ function PhotoPicker({
   photo: PhotoState | null;
   onChange: (p: PhotoState | null) => void;
 }) {
+  const { L } = useLang();
   const [busy, setBusy] = useState(false);
   const handle = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -84,10 +91,10 @@ function PhotoPicker({
           <button
             type="button"
             onClick={() => onChange(null)}
-            aria-label={`${label} తీసేయండి`}
-            className="absolute right-2 top-2 rounded-full bg-black/70 px-3 py-1 text-sm font-semibold text-white"
+            aria-label={L(`${label} తీసేయండి`, `Remove ${label}`)}
+            className="absolute right-2 top-2 rounded-full bg-[#14532d]/85 px-3 py-1 text-sm font-semibold text-white"
           >
-            తీసేయండి
+            {L("తీసేయండి", "Remove")}
           </button>
         </div>
       ) : (
@@ -96,10 +103,15 @@ function PhotoPicker({
             📷
           </span>
           <span className="text-sm font-semibold text-[var(--accent)]">
-            {busy ? "ఫోటో చేరుస్తోంది…" : "నొక్కి ఫోటో చేర్చండి"}
+            {busy
+              ? L("ఫోటో చేరుస్తోంది…", "Adding the photo…")
+              : L("నొక్కి ఫోటో చేర్చండి", "Tap to add a photo")}
           </span>
           <span className="text-xs text-[var(--dim)]">
-            మీ అసలు పంట ఫోటో — కొనేవారికి నమ్మకం పెరుగుతుంది
+            {L(
+              "మీ అసలు పంట ఫోటో — కొనేవారికి నమ్మకం పెరుగుతుంది",
+              "A real photo of your crop — buyers trust it more",
+            )}
           </span>
           <input
             type="file"
@@ -143,6 +155,7 @@ export function ListingEditor({
   onChange: (d: ListingDraft) => void;
   index?: number;
 }) {
+  const { lang, L } = useLang();
   const set = (patch: Partial<ListingDraft>) => onChange({ ...draft, ...patch });
   const pickProduct = (value: string) => {
     if (value === "__custom") {
@@ -159,28 +172,28 @@ export function ListingEditor({
           htmlFor={`product-${index ?? "x"}`}
           className="text-sm font-semibold text-[var(--text)]"
         >
-          ఏమి అమ్ముతున్నారు?
+          {L("ఏమి అమ్ముతున్నారు?", "What are you selling?")}
         </label>
         <select
           id={`product-${index ?? "x"}`}
-          aria-label="అమ్మే వస్తువు"
+          aria-label={L("అమ్మే వస్తువు", "Item for sale")}
           value={draft.custom ? "__custom" : draft.productEn}
           onChange={(e) => pickProduct(e.target.value)}
           className="mt-1 w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)]"
         >
-          <option value="">ఎంచుకోండి…</option>
+          <option value="">{L("ఎంచుకోండి…", "Choose…")}</option>
           {PRODUCTS.map((p) => (
             <option key={p.en} value={p.en}>
-              {p.te} · {p.en}
+              {lang === "en" ? `${p.en} · ${p.te}` : `${p.te} · ${p.en}`}
             </option>
           ))}
-          <option value="__custom">ఇతర వస్తువు…</option>
+          <option value="__custom">{L("ఇతర వస్తువు…", "Something else…")}</option>
         </select>
         {draft.custom && (
           <input
-            maxLength={60}
-            aria-label="వస్తువు పేరు"
-            placeholder="వస్తువు పేరు (ఇంగ్లీషులో)"
+            {...FIELDS.addListing.listing.productEn}
+            aria-label={L("వస్తువు పేరు", "Item name")}
+            placeholder={L("వస్తువు పేరు (ఇంగ్లీషులో)", "Item name (in English)")}
             value={draft.productEn}
             onChange={(e) => set({ productEn: e.target.value })}
             className="mt-2 w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)]"
@@ -194,13 +207,13 @@ export function ListingEditor({
             htmlFor={`price-${index ?? "x"}`}
             className="text-sm font-semibold text-[var(--text)]"
           >
-            ధర (₹)
+            {L("ధర (₹)", "Price (₹)")}
           </label>
           <input
-            type="number" min={1} max={1000000} step={1}
+            {...FIELDS.addListing.listing.priceInr}
             id={`price-${index ?? "x"}`}
             inputMode="numeric"
-            placeholder="ఉదా: 30"
+            placeholder={L("ఉదా: 30", "e.g. 30")}
             value={draft.price}
             onChange={(e) => set({ price: e.target.value.replace(/[^\d]/g, "") })}
             className="mt-1 w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)]"
@@ -211,18 +224,18 @@ export function ListingEditor({
             htmlFor={`unit-${index ?? "x"}`}
             className="text-sm font-semibold text-[var(--text)]"
           >
-            ధర దేనికి?
+            {L("ధర దేనికి?", "Price per what?")}
           </label>
           <select
             id={`unit-${index ?? "x"}`}
-            aria-label="కొలత"
+            aria-label={L("కొలత", "Unit")}
             value={draft.unit}
             onChange={(e) => set({ unit: e.target.value as Unit })}
             className="mt-1 w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)]"
           >
             {UNITS.map((u) => (
               <option key={u} value={u}>
-                {UNIT_LABEL[u]}
+                {unitLabel(u, lang)}
               </option>
             ))}
           </select>
@@ -230,7 +243,7 @@ export function ListingEditor({
       </div>
 
       <PhotoPicker
-        label="పంట ఫోటో"
+        label={L("పంట ఫోటో", "Crop photo")}
         photo={draft.photo}
         onChange={(p) => set({ photo: p })}
       />
@@ -251,15 +264,22 @@ function listingPayload(d: ListingDraft) {
   };
 }
 
-function listingError(d: ListingDraft): string | null {
-  if (!d.productEn.trim()) return "ఏమి అమ్ముతున్నారో ఎంచుకోండి.";
+function listingError(
+  d: ListingDraft,
+  L: (te: string, en: string) => string,
+): string | null {
+  if (!d.productEn.trim())
+    return L("ఏమి అమ్ముతున్నారో ఎంచుకోండి.", "Choose what you are selling.");
   const price = Number(d.price);
   if (!d.price || !Number.isFinite(price) || price < 1)
-    return "ధర రూపాయల్లో రాయండి.";
+    return L("ధర రూపాయల్లో రాయండి.", "Write the price in rupees.");
   return null;
 }
 
 type GpsState = "finding" | "ok" | "failed" | "idle";
+
+/** One nudge step for the pin on the mini map: ~120 metres. */
+const NUDGE = 0.0011;
 
 export function FarmerForm({
   onDone,
@@ -268,6 +288,7 @@ export function FarmerForm({
   onDone: (farmId: string) => void;
   onCancel: () => void;
 }) {
+  const { L } = useLang();
   const [farmerName, setFarmerName] = useState("");
   const [phone, setPhone] = useState("");
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -275,6 +296,10 @@ export function FarmerForm({
   const [village, setVillage] = useState("");
   const [listings, setListings] = useState<ListingDraft[]>([emptyListing()]);
   const [error, setError] = useState<string | null>(null);
+  // Location editing: GPS is the automatic default; the small pencil
+  // opens the editor (village name, mini-map pin nudge, GPS re-take).
+  const [editingLoc, setEditingLoc] = useState(false);
+  const [locEdited, setLocEdited] = useState(false);
   const triedGps = useRef(false);
 
   const findLocation = () => {
@@ -287,6 +312,7 @@ export function FarmerForm({
       (pos) => {
         setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
         setGps("ok");
+        setLocEdited(false);
       },
       () => setGps("failed"),
       { enableHighAccuracy: true, timeout: 15000 },
@@ -302,9 +328,17 @@ export function FarmerForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const spot = coords ?? AP_CENTRE;
+  const nudgePin = (dLat: number, dLng: number) => {
+    setCoords({
+      lat: Math.min(90, Math.max(-90, spot.lat + dLat)),
+      lng: Math.min(180, Math.max(-180, spot.lng + dLng)),
+    });
+    setLocEdited(true);
+  };
+
   const create = useMutation({
     mutationFn: async () => {
-      const spot = coords ?? AP_CENTRE;
       return createFarm({
         farmerName: farmerName.trim(),
         phone: phone.trim(),
@@ -315,17 +349,28 @@ export function FarmerForm({
       });
     },
     onSuccess: (res) => onDone(res.farmId),
-    onError: (e) => setError(e instanceof Error ? e.message : "పెట్టడం కుదరలేదు. మళ్ళీ ప్రయత్నించండి."),
+    onError: (e) =>
+      setError(
+        e instanceof Error
+          ? e.message
+          : L("పెట్టడం కుదరలేదు. మళ్ళీ ప్రయత్నించండి.", "Couldn't post. Please try again."),
+      ),
   });
 
   const submit = () => {
     setError(null);
-    if (!farmerName.trim()) return setError("మీ పేరు రాయండి.");
+    if (!farmerName.trim())
+      return setError(L("మీ పేరు రాయండి.", "Write your name."));
     const digits = phone.replace(/\D/g, "").slice(-10);
     if (!/^[6-9]\d{9}$/.test(digits))
-      return setError("కొనేవారు కాల్ చేసే 10 అంకెల మొబైల్ నంబర్ రాయండి.");
+      return setError(
+        L(
+          "కొనేవారు కాల్ చేసే 10 అంకెల మొబైల్ నంబర్ రాయండి.",
+          "Write the 10-digit mobile number buyers will call.",
+        ),
+      );
     for (const d of listings) {
-      const err = listingError(d);
+      const err = listingError(d, L);
       if (err) return setError(err);
     }
     create.mutate();
@@ -335,15 +380,20 @@ export function FarmerForm({
     "mt-1 w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)]";
   const labelCls = "text-sm font-semibold text-[var(--text)]";
 
+  const nudgeBtn =
+    "flex h-10 w-10 items-center justify-center rounded-full bg-[var(--surface)] text-base font-bold text-[#14532d] shadow-md ring-1 ring-black/10";
+
   return (
     <div className="space-y-6">
       <section className="space-y-4">
         <div>
-          <label htmlFor="farmer-name" className={labelCls}>మీ పేరు</label>
+          <label htmlFor="farmer-name" className={labelCls}>
+            {L("మీ పేరు", "Your name")}
+          </label>
           <input
-            maxLength={80}
+            {...FIELDS.createFarm.farmerName}
             id="farmer-name"
-            placeholder="ఉదా: రమేష్ బాబు"
+            placeholder={L("ఉదా: రమేష్ బాబు", "e.g. Ramesh Babu")}
             value={farmerName}
             onChange={(e) => setFarmerName(e.target.value)}
             className={inputCls}
@@ -351,14 +401,16 @@ export function FarmerForm({
         </div>
         <div>
           <label htmlFor="farmer-phone" className={labelCls}>
-            మొబైల్ నంబర్{" "}
-            <span className="font-normal text-[var(--dim)]">— కొనేవారు ఈ నంబర్‌కే కాల్ చేస్తారు</span>
+            {L("మొబైల్ నంబర్", "Mobile number")}{" "}
+            <span className="font-normal text-[var(--dim)]">
+              {L("— కొనేవారు ఈ నంబర్‌కే కాల్ చేస్తారు", "— buyers will call this number")}
+            </span>
           </label>
           <input
-            maxLength={15}
+            {...FIELDS.createFarm.phone}
             id="farmer-phone"
             inputMode="tel"
-            placeholder="10 అంకెల మొబైల్ నంబర్"
+            placeholder={L("10 అంకెల మొబైల్ నంబర్", "10-digit mobile number")}
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             className={inputCls}
@@ -366,51 +418,159 @@ export function FarmerForm({
         </div>
       </section>
 
+      {/* Location: taken automatically from GPS. A small pencil ✏️ beside
+          it opens the editor — type the village / place name, nudge the
+          pin on a small map, or re-take the GPS fix. Nothing here is a
+          required field; posting stays one simple screen. */}
       <section className="space-y-3">
-        {gps === "ok" ? (
-          <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--accent)]">
-            ✓ మీ పొలం స్థానం దొరికింది — కొనేవారు మ్యాప్‌లో మిమ్మల్ని కనుగొంటారు.
-          </p>
-        ) : gps === "finding" ? (
-          <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm text-[var(--dim)]">
-            📍 మీ స్థానం కనుగొంటోంది… ఫోన్ అడిగితే “Allow” నొక్కండి.
-          </p>
-        ) : (
-          <div className="space-y-3">
+        <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              {gps === "ok" ? (
+                <p className="text-sm font-semibold text-[var(--accent)]">
+                  ✓{" "}
+                  {locEdited
+                    ? L("మీ పొలం స్థానం సరిచేయబడింది", "Your farm location is set")
+                    : L(
+                        "మీ పొలం స్థానం దొరికింది — కొనేవారు మ్యాప్‌లో మిమ్మల్ని కనుగొంటారు.",
+                        "Your farm location was found — buyers will find you on the map.",
+                      )}
+                  {village.trim() && (
+                    <span className="text-[var(--text)]"> · {village.trim()}</span>
+                  )}
+                </p>
+              ) : gps === "finding" ? (
+                <p className="text-sm text-[var(--dim)]">
+                  {L(
+                    "📍 మీ స్థానం కనుగొంటోంది… ఫోన్ అడిగితే “Allow” నొక్కండి.",
+                    "📍 Finding your location… if the phone asks, tap “Allow”.",
+                  )}
+                </p>
+              ) : (
+                <p className="text-sm font-semibold text-[var(--text)]">
+                  {L(
+                    "📍 స్థానం ఇంకా దొరకలేదు",
+                    "📍 Location not found yet",
+                  )}
+                  {village.trim() && <span> · {village.trim()}</span>}
+                </p>
+              )}
+              {gps === "failed" && (
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {L(
+                    "ఫోన్‌లో GPS ఆన్ చేసి మళ్ళీ ప్రయత్నించండి — లేదా ✏️ నొక్కి మీ ఊరి పేరు రాయండి, కొనేవారు కాల్ చేసి దారి అడుగుతారు.",
+                    "Turn on GPS and try again — or tap ✏️ and write your village name; buyers will call and ask the way.",
+                  )}
+                </p>
+              )}
+            </div>
             <button
               type="button"
-              onClick={findLocation}
-              className="w-full rounded-full bg-[var(--accent)] px-4 py-3 text-base font-bold text-[var(--accent-ink)] shadow-md"
+              onClick={() => setEditingLoc((v) => !v)}
+              aria-expanded={editingLoc}
+              aria-label={L("స్థానం మార్చండి", "Edit location")}
+              title={L("స్థానం మార్చండి", "Edit location")}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--surface)] text-base shadow-md ring-1 ring-black/10"
             >
-              📍 నా స్థానం కనుగొనండి
+              ✏️
             </button>
-            {gps === "failed" && (
-              <p className="text-sm text-[var(--dim)]">
-                స్థానం దొరకలేదు. ఫోన్‌లో GPS ఆన్ చేసి మళ్ళీ నొక్కండి — లేదా
-                కింద మీ ఊరి పేరు రాయండి, కొనేవారు కాల్ చేసి దారి అడుగుతారు.
-              </p>
-            )}
-            <div>
-              <label htmlFor="farmer-village" className={labelCls}>
-                మీ ఊరు{" "}
-                <span className="font-normal text-[var(--dim)]">(కావాలంటేనే — ఖాళీగా వదిలేయవచ్చు)</span>
-              </label>
-              <input
-                maxLength={80}
-                id="farmer-village"
-                placeholder="ఉదా: పెందుర్తి"
-                value={village}
-                onChange={(e) => setVillage(e.target.value)}
-                className={inputCls}
-              />
-            </div>
           </div>
+
+          {editingLoc && (
+            <div className="mt-3 space-y-3 border-t border-[var(--border)] pt-3">
+              <div>
+                <label htmlFor="farmer-village" className={labelCls}>
+                  {L("మీ ఊరు / ప్లేస్ పేరు", "Your village / place name")}{" "}
+                  <span className="font-normal text-[var(--dim)]">
+                    {L("(కావాలంటేనే)", "(only if you want)")}
+                  </span>
+                </label>
+                <input
+                  {...FIELDS.createFarm.village}
+                  id="farmer-village"
+                  placeholder={L("ఉదా: పెందుర్తి", "e.g. Pendurthi")}
+                  value={village}
+                  onChange={(e) => setVillage(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <p className="text-sm font-semibold text-[var(--text)]">
+                  {L("మ్యాప్‌లో పిన్", "Pin on the map")}
+                </p>
+                <div className="relative mt-1.5 h-44 overflow-hidden rounded-2xl ring-1 ring-black/10">
+                  <FarmMap
+                    places={[
+                      {
+                        label: L("మీ పొలం", "Your farm"),
+                        lat: spot.lat,
+                        lng: spot.lng,
+                        initial: "📍",
+                      },
+                    ]}
+                    selectSignal={null}
+                    onSelect={() => {}}
+                    center={spot}
+                    zoom={16}
+                    failedText={L(
+                      "ఇక్కడ మ్యాప్ పనిచేయడం లేదు — బాణాలతో పిన్ జరపవచ్చు, లేదా GPS మళ్ళీ తీసుకోండి.",
+                      "The map isn't working here — you can still move the pin with the arrows, or re-take GPS.",
+                    )}
+                  />
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <p className="min-w-0 text-xs text-[var(--dim)]">
+                    {L(
+                      "పిన్ కొంచెం తప్పుగా ఉంటే బాణాలతో జరపండి (ఒక్క నొక్కుకు ~120 మీ.)",
+                      "If the pin is a little off, move it with the arrows (~120 m per tap)",
+                    )}
+                  </p>
+                  <div className="grid shrink-0 grid-cols-3 gap-1" aria-label={L("పిన్ జరపండి", "Move the pin")}>
+                    <span />
+                    <button type="button" onClick={() => nudgePin(NUDGE, 0)} aria-label={L("పిన్‌ను పైకి జరపండి", "Move pin up")} className={nudgeBtn}>↑</button>
+                    <span />
+                    <button type="button" onClick={() => nudgePin(0, -NUDGE)} aria-label={L("పిన్‌ను ఎడమకు జరపండి", "Move pin left")} className={nudgeBtn}>←</button>
+                    <button type="button" onClick={() => nudgePin(-NUDGE, 0)} aria-label={L("పిన్‌ను కిందికి జరపండి", "Move pin down")} className={nudgeBtn}>↓</button>
+                    <button type="button" onClick={() => nudgePin(0, NUDGE)} aria-label={L("పిన్‌ను కుడికి జరపండి", "Move pin right")} className={nudgeBtn}>→</button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={findLocation}
+                  className="flex-1 rounded-full bg-[var(--surface)] px-4 py-2.5 text-sm font-bold text-[#14532d] shadow-sm ring-1 ring-black/10"
+                >
+                  {L("📍 నా GPS స్థానం మళ్ళీ తీసుకోండి", "📍 Re-take my GPS location")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingLoc(false)}
+                  className="flex-1 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-white shadow-sm"
+                >
+                  {L("అయింది ✓", "Done ✓")}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {!editingLoc && gps !== "ok" && gps !== "finding" && (
+          <button
+            type="button"
+            onClick={findLocation}
+            className="w-full rounded-full bg-[var(--accent)] px-4 py-3 text-base font-bold text-[var(--accent-ink)] shadow-md"
+          >
+            {L("📍 నా స్థానం కనుగొనండి", "📍 Find my location")}
+          </button>
         )}
       </section>
 
       <section className="space-y-4">
         <h2 className="font-display text-xl font-bold text-[var(--text)]">
-          ఏమి అమ్ముతున్నారు?
+          {L("ఏమి అమ్ముతున్నారు?", "What are you selling?")}
         </h2>
         {listings.map((draft, i) => (
           <div
@@ -419,16 +579,16 @@ export function FarmerForm({
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="font-display text-base font-bold text-[var(--text)]">
-                వస్తువు {i + 1}
+                {L(`వస్తువు ${i + 1}`, `Item ${i + 1}`)}
               </span>
               {listings.length > 1 && (
                 <button
                   type="button"
-                  aria-label={`వస్తువు ${i + 1} తీసేయండి`}
+                  aria-label={L(`వస్తువు ${i + 1} తీసేయండి`, `Remove item ${i + 1}`)}
                   onClick={() => setListings(listings.filter((_, j) => j !== i))}
                   className="rounded-full bg-[var(--surface-alt)] px-3 py-1 text-sm font-semibold text-[var(--terra)]"
                 >
-                  తీసేయండి
+                  {L("తీసేయండి", "Remove")}
                 </button>
               )}
             </div>
@@ -447,13 +607,13 @@ export function FarmerForm({
             onClick={() => setListings([...listings, emptyListing()])}
             className="w-full rounded-full border-2 border-dashed border-[var(--border)] px-4 py-3 text-base font-bold text-[var(--accent)]"
           >
-            + మరో వస్తువు చేర్చండి
+            {L("+ మరో వస్తువు చేర్చండి", "+ Add another item")}
           </button>
         )}
       </section>
 
       {error && (
-        <p role="alert" className="rounded-2xl bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#8c2b12] dark:bg-[#3a1d16] dark:text-[#f2b8a2]">
+        <p role="alert" className="rounded-2xl bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#8c2b12]">
           {error}
         </p>
       )}
@@ -464,7 +624,7 @@ export function FarmerForm({
           onClick={onCancel}
           className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-5 py-3 text-base font-bold text-[var(--text)]"
         >
-          వద్దు
+          {L("వద్దు", "Cancel")}
         </button>
         <button
           type="button"
@@ -472,12 +632,16 @@ export function FarmerForm({
           disabled={create.isPending}
           className="flex-1 rounded-full bg-[var(--turmeric)] px-5 py-3.5 text-base font-extrabold text-[#3a2a05] shadow-md disabled:opacity-60"
         >
-          {create.isPending ? "పెడుతోంది…" : "పెట్టండి — ఉచితం"}
+          {create.isPending
+            ? L("పెడుతోంది…", "Posting…")
+            : L("పెట్టండి — ఉచితం", "Post — it's free")}
         </button>
       </div>
       <p className="pb-2 text-center text-xs text-[var(--dim)]">
-        కమిషన్ లేదు, మధ్యవర్తి లేదు. మీ నంబర్ కొనేవారికి కనిపిస్తుంది — వారు
-        నేరుగా మీకే కాల్ చేస్తారు.
+        {L(
+          "కమిషన్ లేదు, మధ్యవర్తి లేదు. మీ నంబర్ కొనేవారికి కనిపిస్తుంది — వారు నేరుగా మీకే కాల్ చేస్తారు.",
+          "No commission, no middleman. Your number is shown to buyers — they call you directly.",
+        )}
       </p>
     </div>
   );
@@ -494,6 +658,7 @@ export function AddListingForm({
   onDone: () => void;
   onCancel: () => void;
 }) {
+  const { lang, L } = useLang();
   const [draft, setDraft] = useState<ListingDraft>(emptyListing());
   const [error, setError] = useState<string | null>(null);
   const add = useMutation({
@@ -501,22 +666,36 @@ export function AddListingForm({
       addListing({ farmId, listing: listingPayload(draft) }),
     onSuccess: onDone,
     onError: (e) =>
-      setError(e instanceof Error ? e.message : "చేర్చడం కుదరలేదు. మళ్ళీ ప్రయత్నించండి."),
+      setError(
+        e instanceof Error
+          ? e.message
+          : L("చేర్చడం కుదరలేదు. మళ్ళీ ప్రయత్నించండి.", "Couldn't add it. Please try again."),
+      ),
   });
   const submit = () => {
     setError(null);
-    const err = listingError(draft);
+    const err = listingError(draft, L);
     if (err) return setError(err);
     add.mutate();
   };
   return (
     <div className="space-y-4">
       <p className="text-sm text-[var(--dim)]">
-        <strong className="text-[var(--text)]">{farmName}</strong> పొలానికి కొత్త వస్తువు
+        {lang === "en" ? (
+          <>
+            A new item for{" "}
+            <strong className="text-[var(--text)]">{farmName}</strong>'s farm
+          </>
+        ) : (
+          <>
+            <strong className="text-[var(--text)]">{farmName}</strong>{" "}
+            పొలానికి కొత్త వస్తువు
+          </>
+        )}
       </p>
       <ListingEditor draft={draft} onChange={setDraft} />
       {error && (
-        <p role="alert" className="rounded-2xl bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#8c2b12] dark:bg-[#3a1d16] dark:text-[#f2b8a2]">
+        <p role="alert" className="rounded-2xl bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#8c2b12]">
           {error}
         </p>
       )}
@@ -526,7 +705,7 @@ export function AddListingForm({
           onClick={onCancel}
           className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-5 py-3 text-base font-bold text-[var(--text)]"
         >
-          వద్దు
+          {L("వద్దు", "Cancel")}
         </button>
         <button
           type="button"
@@ -534,7 +713,9 @@ export function AddListingForm({
           disabled={add.isPending}
           className="flex-1 rounded-full bg-[var(--turmeric)] px-5 py-3.5 text-base font-extrabold text-[#3a2a05] shadow-md disabled:opacity-60"
         >
-          {add.isPending ? "చేరుస్తోంది…" : "ఈ వస్తువు చేర్చండి"}
+          {add.isPending
+            ? L("చేరుస్తోంది…", "Adding…")
+            : L("ఈ వస్తువు చేర్చండి", "Add this item")}
         </button>
       </div>
     </div>

@@ -9,6 +9,11 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { APP_CONFIG } from "./config";
+import { getCurrentLang } from "./i18n";
+
+/** Error copy in the interface language the user picked (EN/TE toggle). */
+const L = (te: string, en: string) =>
+  getCurrentLang() === "en" ? en : te;
 
 export const supabase = createClient(
   APP_CONFIG.supabaseUrl,
@@ -213,9 +218,12 @@ function listingOut(listing: SupaListing, farm: Farm, today: string): Listing {
   };
 }
 
-function supaError(context: string): Error {
+function supaError(teContext: string, enContext: string): Error {
   return new Error(
-    `${context} — కాసేపటి తర్వాత మళ్ళీ ప్రయత్నించండి.`,
+    L(
+      `${teContext} — కాసేపటి తర్వాత మళ్ళీ ప్రయత్నించండి.`,
+      `${enContext} — please try again in a little while.`,
+    ),
   );
 }
 
@@ -225,7 +233,7 @@ async function fetchFarms(): Promise<SupaFarm[]> {
     .select("*")
     .order("created_at", { ascending: false })
     .limit(500);
-  if (error) throw supaError("పొలాలు లోడ్ కాలేదు");
+  if (error) throw supaError("పొలాలు లోడ్ కాలేదు", "Farms couldn't load");
   return (data ?? []) as SupaFarm[];
 }
 
@@ -235,7 +243,7 @@ async function fetchListings(): Promise<SupaListing[]> {
     .select("*")
     .order("created_at", { ascending: false })
     .limit(500);
-  if (error) throw supaError("పంటలు లోడ్ కాలేదు");
+  if (error) throw supaError("పంటలు లోడ్ కాలేదు", "Crops couldn't load");
   return (data ?? []) as SupaListing[];
 }
 
@@ -262,18 +270,18 @@ async function uploadPhoto(
     "image/webp": "webp",
   };
   const ext = extByType[photo.mimeType];
-  if (!ext) throw new Error("ఫోటో JPG, PNG లేదా WebP గా ఉండాలి.");
+  if (!ext) throw new Error(L("ఫోటో JPG, PNG లేదా WebP గా ఉండాలి.", "The photo must be JPG, PNG or WebP."));
   const bytes = base64ToBytes(photo.dataBase64);
   if (bytes.length === 0)
-    throw new Error("ఆ ఫోటో ఖాళీగా వచ్చింది — మళ్ళీ ఎంచుకోండి.");
+    throw new Error(L("ఆ ఫోటో ఖాళీగా వచ్చింది — మళ్ళీ ఎంచుకోండి.", "That photo came through empty — pick it again."));
   if (bytes.length > 8 * 1024 * 1024)
-    throw new Error("ఆ ఫోటో చాలా పెద్దది — 8 MB కంటే చిన్నది ఎంచుకోండి.");
+    throw new Error(L("ఆ ఫోటో చాలా పెద్దది — 8 MB కంటే చిన్నది ఎంచుకోండి.", "That photo is too big — pick one under 8 MB."));
   const path = `${prefix}/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
   const { error } = await supabase.storage
     .from(APP_CONFIG.photoBucket)
     .upload(path, bytes, { contentType: photo.mimeType, upsert: true });
   if (error)
-    throw new Error("ఫోటో చేరలేదు — నెట్ చూసి మళ్ళీ ప్రయత్నించండి.");
+    throw new Error(L("ఫోటో చేరలేదు — నెట్ చూసి మళ్ళీ ప్రయత్నించండి.", "The photo didn't upload — check your connection and try again."));
   const { data } = supabase.storage
     .from(APP_CONFIG.photoBucket)
     .getPublicUrl(path);
@@ -343,7 +351,7 @@ export async function getFarm(args: { farmId: string }): Promise<{
     .select("*")
     .eq("id", args.farmId)
     .limit(1);
-  if (error) throw supaError("పొలం లోడ్ కాలేదు");
+  if (error) throw supaError("పొలం లోడ్ కాలేదు", "The farm couldn't load");
   const farmRow = (farmRows ?? [])[0] as SupaFarm | undefined;
   if (!farmRow) return { farm: null, listings: [], today };
   const fo = farmOut(farmRow);
@@ -352,7 +360,7 @@ export async function getFarm(args: { farmId: string }): Promise<{
     .select("*")
     .eq("farm_id", args.farmId)
     .order("created_at", { ascending: false });
-  if (listError) throw supaError("పంటలు లోడ్ కాలేదు");
+  if (listError) throw supaError("పంటలు లోడ్ కాలేదు", "Crops couldn't load");
   return {
     farm: fo,
     listings: ((listingRows ?? []) as SupaListing[]).map((l) =>
@@ -377,7 +385,7 @@ export async function createFarm(args: {
   const phone = normalisePhone(args.phone);
   if (!/^[6-9]\d{9}$/.test(phone))
     throw new Error(
-      "ఇది సరైన 10 అంకెల మొబైల్ నంబర్ లా లేదు — ఒకసారి చూసి మళ్ళీ రాయండి.",
+      L("ఇది సరైన 10 అంకెల మొబైల్ నంబర్ లా లేదు — ఒకసారి చూసి మళ్ళీ రాయండి.", "That doesn't look like a valid 10-digit mobile number — check it and write it again."),
     );
   const farmPhotoUrl = await uploadPhoto("farms", args.farmPhoto);
   const { data: farmRows, error } = await supabase
@@ -392,9 +400,9 @@ export async function createFarm(args: {
       photo_url: farmPhotoUrl,
     })
     .select();
-  if (error) throw supaError("పొలం సేవ్ కాలేదు");
+  if (error) throw supaError("పొలం సేవ్ కాలేదు", "The farm couldn't be saved");
   const farmId = (farmRows ?? [])[0]?.id as string | undefined;
-  if (!farmId) throw new Error("పొలం సేవ్ కాలేదు — మళ్ళీ ప్రయత్నించండి.");
+  if (!farmId) throw new Error(L("పొలం సేవ్ కాలేదు — మళ్ళీ ప్రయత్నించండి.", "The farm couldn't be saved — please try again."));
 
   const listingIds: string[] = [];
   for (const item of args.listings) {
@@ -411,7 +419,7 @@ export async function createFarm(args: {
         available_today: item.availableToday,
       })
       .select();
-    if (insError) throw supaError("వస్తువు సేవ్ కాలేదు");
+    if (insError) throw supaError("వస్తువు సేవ్ కాలేదు", "The item couldn't be saved");
     const listingId = (rows ?? [])[0]?.id as string | undefined;
     if (listingId) listingIds.push(listingId);
   }
@@ -427,8 +435,8 @@ export async function addListing(args: {
     .select("id")
     .eq("id", args.farmId)
     .limit(1);
-  if (farmError) throw supaError("పొలం దొరకలేదు");
-  if (!(farmRows ?? [])[0]) throw new Error("ఆ పొలం దొరకలేదు.");
+  if (farmError) throw supaError("పొలం దొరకలేదు", "The farm wasn't found");
+  if (!(farmRows ?? [])[0]) throw new Error(L("ఆ పొలం దొరకలేదు.", "That farm wasn't found."));
   const item = args.listing;
   const photoUrl = await uploadPhoto("listings", item.photo);
   const { data: rows, error } = await supabase
@@ -443,10 +451,10 @@ export async function addListing(args: {
       available_today: item.availableToday,
     })
     .select();
-  if (error) throw supaError("వస్తువు సేవ్ కాలేదు");
+  if (error) throw supaError("వస్తువు సేవ్ కాలేదు", "The item couldn't be saved");
   const listingId = (rows ?? [])[0]?.id as string | undefined;
   if (!listingId)
-    throw new Error("వస్తువు సేవ్ కాలేదు — మళ్ళీ ప్రయత్నించండి.");
+    throw new Error(L("వస్తువు సేవ్ కాలేదు — మళ్ళీ ప్రయత్నించండి.", "The item couldn't be saved — please try again."));
   return { listingId };
 }
 
@@ -460,7 +468,7 @@ export async function setAvailability(args: {
     .from("listings")
     .update({ available_today: args.state !== "sold_out" })
     .eq("id", args.listingId);
-  if (error) throw supaError("మార్చడం కాలేదు");
+  if (error) throw supaError("మార్చడం కాలేదు", "Couldn't make the change");
   return { ok: true as const };
 }
 
@@ -471,7 +479,7 @@ export async function deleteListing(args: {
     .from("listings")
     .delete()
     .eq("id", args.listingId);
-  if (error) throw supaError("తీసేయడం కాలేదు");
+  if (error) throw supaError("తీసేయడం కాలేదు", "Couldn't remove it");
   return { ok: true as const };
 }
 
@@ -482,7 +490,7 @@ export async function fileToBase64(
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ""));
-    reader.onerror = () => reject(new Error("ఫోటో చదవడం కాలేదు."));
+    reader.onerror = () => reject(new Error(L("ఫోటో చదవడం కాలేదు.", "Couldn't read that photo.")));
     reader.readAsDataURL(file);
   });
   const dataBase64 = dataUrl.split(",")[1] ?? "";

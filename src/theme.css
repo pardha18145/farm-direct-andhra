@@ -25,7 +25,11 @@
 }
 
 :root {
-  color-scheme: light dark;
+  /* Light colours throughout, by design: no black or near-black
+     backgrounds, bars, sheets or pills anywhere in the app — white and
+     warm cream surfaces with dark green text carry every screen, in
+     both system light and dark settings. */
+  color-scheme: light;
   --bg: #f4f1e6;
   --surface: #ffffff;
   --surface-alt: #f1ead8;
@@ -49,19 +53,22 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #171410;
-    --surface: #221e18;
-    --surface-alt: #2c261e;
-    --text: #f3ecdd;
-    --dim: #b3a78f;
-    --border: #3d352a;
-    --accent: #4cc96a;
-    --accent-ink: #0e2413;
-    --leaf: #4cc96a;
+    /* Deliberately the SAME light palette as :root — the app uses
+       light colours throughout (see the note above); the system dark
+       setting must not turn bars, sheets or pills black. */
+    --bg: #f4f1e6;
+    --surface: #ffffff;
+    --surface-alt: #f1ead8;
+    --text: #23201a;
+    --dim: #6f6455;
+    --border: #e4dcc8;
+    --accent: #1d9e42;
+    --accent-ink: #ffffff;
+    --leaf: #14743c;
     --turmeric: #ffc531;
     --sun: #ff8a3d;
-    --terra: #e0704c;
-    --glass: rgb(34 30 24 / 0.94);
+    --terra: #e05224;
+    --glass: rgb(255 255 255 / 0.94);
   }
 }
 
@@ -94,11 +101,13 @@
   position: relative;
 }
 .fpin-img {
-  width: 56px;
-  height: 56px;
+  width: 64px;
+  height: 64px;
   border-radius: 9999px;
-  border: 4px solid #fff;
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+  border: 5px solid #fff;
+  box-shadow:
+    0 12px 28px rgb(0 0 0 / 0.45),
+    0 3px 8px rgb(0 0 0 / 0.35);
   overflow: hidden;
   background: var(--accent);
   display: flex;
@@ -106,7 +115,7 @@
   justify-content: center;
   color: #fff;
   font-weight: 700;
-  font-size: 19px;
+  font-size: 21px;
   font-family: "Noto Sans Telugu", system-ui, sans-serif;
 }
 .fpin-img img {
@@ -121,18 +130,18 @@
 /* Little crop-emoji badge overlapping the pin face, like the mockup. */
 .fpin-badge {
   position: absolute;
-  right: -5px;
-  bottom: -3px;
-  width: 25px;
-  height: 25px;
+  right: -6px;
+  bottom: -4px;
+  width: 29px;
+  height: 29px;
   border-radius: 9999px;
   background: #fff;
-  border: 2px solid #fff;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+  border: 2.5px solid #fff;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.4);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1;
 }
 .fpin--dim .fpin-badge {
@@ -141,13 +150,14 @@
 }
 .fpin-price {
   background: #fff;
-  color: #23201a;
-  font-size: 11px;
-  font-weight: 800;
+  color: #14532d;
+  font-size: 12.5px;
+  font-weight: 900;
   line-height: 1;
-  padding: 4px 7px;
+  padding: 5px 9px;
   border-radius: 9999px;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+  border: 1px solid rgb(0 0 0 / 0.08);
+  box-shadow: 0 6px 16px rgb(0 0 0 / 0.38);
   white-space: nowrap;
   font-family: "Noto Sans Telugu", system-ui, sans-serif;
 }
@@ -156,37 +166,37 @@
   color: #fff;
 }
 
-/* Pastel Snap-Map tint, mango-season warm: softens the built-in light
-   basemap toward the mockup's warm yellow fields / cream / pale-blue
-   water (sepia pushes it golden). Applies to the tile canvas only —
-   HTML pins and badges render above it, untouched. */
+/* Fresh-green Snap-Map tint (approved redesign): boosts saturation and
+   contrast so fields read green, roads stay soft orange and water reads
+   blue — balanced colour, no pale wash and no yellow/sepia cast. Applies
+   to the tile canvas only — HTML pins and badges render above it. */
 .pastel-map .maplibregl-canvas {
-  filter: saturate(0.78) brightness(1.06) hue-rotate(-6deg) sepia(0.22);
+  filter: saturate(1.18) brightness(1.01) contrast(1.06) sepia(0.04);
 }
 
 /* Green "online" dot on a pin whose farmer has something available today. */
 .fpin-dot {
   position: absolute;
-  left: 0;
-  bottom: 0;
-  width: 15px;
-  height: 15px;
+  left: -1px;
+  bottom: -1px;
+  width: 17px;
+  height: 17px;
   border-radius: 9999px;
   background: #22c55e;
-  border: 2.5px solid #fff;
-  box-shadow: 0 1px 5px rgb(0 0 0 / 0.35);
+  border: 3px solid #fff;
+  box-shadow: 0 2px 7px rgb(0 0 0 / 0.4);
   z-index: 2;
 }
 
-/* Pulsing sunny glow ring behind the freshest farm's pin. */
+/* Pulsing green glow ring behind the freshest farm's pin. */
 .fpin-pulse {
   position: absolute;
-  inset: -4px;
+  inset: -5px;
   border-radius: 9999px;
-  border: 3px solid var(--turmeric);
+  border: 3px solid #22c55e;
   box-shadow:
-    0 0 0 6px rgb(255 197 49 / 0.32),
-    0 0 26px 10px rgb(255 197 49 / 0.55);
+    0 0 0 6px rgb(34 197 94 / 0.3),
+    0 0 26px 10px rgb(34 197 94 / 0.5);
   animation: fpin-ping 1.6s ease-out infinite;
   pointer-events: none;
 }
@@ -207,14 +217,14 @@
 
 /* "Just posted" pill under the fresh pin. */
 .fpin-fresh {
-  background: var(--turmeric);
-  color: #3a2a05;
+  background: #14532d;
+  color: #fff;
   font-size: 10.5px;
   font-weight: 800;
   line-height: 1.25;
   padding: 3px 8px;
   border-radius: 9999px;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.38);
   white-space: nowrap;
   font-family: "Noto Sans Telugu", system-ui, sans-serif;
 }
@@ -252,7 +262,10 @@
   z-index: 6;
 }
 .fpin--on .fpin-img {
-  border-color: var(--turmeric);
+  border-color: #fff;
+  box-shadow:
+    0 0 0 4px #16a34a,
+    0 14px 32px rgb(0 0 0 / 0.5);
 }
 
 .map-selected {
@@ -281,6 +294,10 @@
 .sheet-up {
   animation: sheet-up 0.35s ease both;
 }
+
+/* Collapsible bottom sheet: the expand/collapse uses a grid-rows
+   transition on the content wrapper (see App.tsx); nothing extra is
+   needed here beyond the reduced-motion guard below. */
 
 @media (prefers-reduced-motion: reduce) {
   .sheet-up {

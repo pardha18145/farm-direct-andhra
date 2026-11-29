@@ -102,6 +102,16 @@ export const UNIT_LABEL: Record<Unit, string> = {
   bag: "బస్తాకు",
 };
 
+export const UNIT_LABEL_EN: Record<Unit, string> = {
+  kg: "per kg",
+  dozen: "per dozen",
+  litre: "per litre",
+  piece: "per piece",
+  quintal: "per quintal",
+  bunch: "per bunch",
+  bag: "per bag",
+};
+
 /** Short per-unit suffix for price pills, e.g. "₹80/కిలో". */
 export const UNIT_PER: Record<Unit, string> = {
   kg: "కిలో",
@@ -113,10 +123,38 @@ export const UNIT_PER: Record<Unit, string> = {
   bag: "బస్తా",
 };
 
-/** Short Telugu "time ago" for a stored instant: "ఇప్పుడే", "2 నిమిషాల క్రితం", "3 గంటల క్రితం". */
-export function timeAgoTe(iso: string): string {
+export const UNIT_PER_EN: Record<Unit, string> = {
+  kg: "kg",
+  dozen: "dozen",
+  litre: "litre",
+  piece: "piece",
+  quintal: "quintal",
+  bunch: "bunch",
+  bag: "bag",
+};
+
+export type Lang = "te" | "en";
+
+export function unitLabel(unit: Unit, lang: Lang): string {
+  return (lang === "en" ? UNIT_LABEL_EN : UNIT_LABEL)[unit];
+}
+
+export function unitPer(unit: Unit, lang: Lang): string {
+  return (lang === "en" ? UNIT_PER_EN : UNIT_PER)[unit];
+}
+
+/** Short "time ago" for a stored instant, in the chosen language. */
+export function timeAgo(iso: string, lang: Lang): string {
   const diffMs = Date.now() - new Date(iso).getTime();
   const mins = Math.floor(diffMs / 60_000);
+  if (lang === "en") {
+    if (mins < 1) return "just now";
+    if (mins < 60) return `${mins} min ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs} hr ago`;
+    const days = Math.floor(hrs / 24);
+    return `${days} days ago`;
+  }
   if (mins < 1) return "ఇప్పుడే";
   if (mins < 60) return `${mins} నిమిషాల క్రితం`;
   const hrs = Math.floor(mins / 60);
@@ -187,13 +225,22 @@ export function haversineKm(
   return 2 * R * Math.asin(Math.sqrt(s));
 }
 
-export function formatDistance(km: number): string {
+export function formatDistance(km: number, lang: Lang = "te"): string {
+  if (lang === "en") {
+    if (km < 1) return `${Math.round(km * 1000)} m away`;
+    if (km < 10) return `${km.toFixed(1)} km away`;
+    return `${Math.round(km)} km away`;
+  }
   if (km < 1) return `${Math.round(km * 1000)} మీ. దూరంలో`;
   if (km < 10) return `${km.toFixed(1)} కి.మీ. దూరంలో`;
   return `${Math.round(km)} కి.మీ. దూరంలో`;
 }
 
-export function postedLabel(iso: string, todayKolkata: string): string {
+export function postedLabel(
+  iso: string,
+  todayKolkata: string,
+  lang: Lang = "te",
+): string {
   const d = new Date(iso);
   const day = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
@@ -209,6 +256,14 @@ export function postedLabel(iso: string, todayKolkata: string): string {
   }).formatToParts(d);
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
   const ymd = `${get("year")}-${get("month")}-${get("day")}`;
+  if (lang === "en") {
+    if (ymd === todayKolkata) return "Posted today";
+    const diffMsEn = Date.now() - d.getTime();
+    const daysEn = Math.floor(diffMsEn / 86_400_000);
+    if (daysEn <= 1) return "Posted yesterday";
+    if (daysEn < 30) return `Posted ${daysEn} days ago`;
+    return `Posted on ${day}`;
+  }
   if (ymd === todayKolkata) return "ఈరోజు పెట్టారు";
   const diffMs = Date.now() - d.getTime();
   const days = Math.floor(diffMs / 86_400_000);

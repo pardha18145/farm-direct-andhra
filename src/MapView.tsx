@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { mountMap } from "./map_helpers.mjs";
+import { useLang } from "./i18n";
 
 export interface PlaceRef {
   label: string;
@@ -48,6 +49,19 @@ interface Props {
   onSelect: (index: number | null) => void;
   /** Reports when the map control cannot run, so surrounding copy can adapt. */
   onUnavailableChange?: (unavailable: boolean) => void;
+  /**
+   * Explicit initial view. When a centre is passed the map control uses
+   * it as-is (it only auto-fits the places when NO centre is given), so
+   * the caller owns the framing: HomeView centres on the farms
+   * themselves — never on the viewer's device location — or on Andhra
+   * Pradesh when there is nothing to frame yet.
+   */
+  center?: { lat: number; lng: number };
+  zoom?: number;
+  /** Overrides for the two no-map fallback messages (e.g. the location
+   * editor in the farmer form needs its own wording). */
+  emptyText?: string;
+  failedText?: string;
 }
 
 function escapeHtml(s: string): string {
@@ -63,7 +77,8 @@ function escapeHtml(s: string): string {
  * Falls back to a plain notice (the farm list beside it carries the same
  * information) when the map control cannot run.
  */
-export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange }: Props) {
+export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange, center, zoom, emptyText, failedText }: Props) {
+  const { L } = useLang();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<MapHandle | null>(null);
   const onSelectRef = useRef(onSelect);
@@ -75,6 +90,8 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange }:
   }, [failed, onUnavailableChange]);
 
   const placesKey = places.map((p) => `${p.lat},${p.lng}`).join("|");
+  const centerLat = center?.lat;
+  const centerLng = center?.lng;
 
   useEffect(() => {
     setFailed(false);
@@ -85,6 +102,9 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange }:
       {
         places,
         baseStyle: "light",
+        ...(centerLat !== undefined && centerLng !== undefined
+          ? { center: { lat: centerLat, lng: centerLng }, zoom: zoom ?? 13 }
+          : {}),
         marker: (place: PlaceRef, _index: number, selected: boolean) => {
           const p = place as MapFarmPlace;
           const face = p.photoUrl
@@ -123,8 +143,10 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange }:
       handleRef.current = null;
     };
     // placesKey captures the coordinate set; places identity changes every render.
+    // centerLat/centerLng/zoom reframe (and remount) when the caller moves
+    // the view — e.g. "locate me" or back to the farms.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placesKey]);
+  }, [placesKey, centerLat, centerLng, zoom]);
 
   useEffect(() => {
     if (selectSignal) {
@@ -139,17 +161,30 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange }:
   if (places.length === 0) {
     return (
       <div className="flex h-full items-center justify-center bg-[var(--surface-alt)] p-6 text-center text-sm text-[var(--dim)]">
-        రైతులు పెట్టిన పొలాలు ఇక్కడ మ్యాప్‌లో కనిపిస్తాయి.
+        {emptyText ??
+          L(
+            "రైతులు పెట్టిన పొలాలు ఇక్కడ మ్యాప్‌లో కనిపిస్తాయి.",
+            "Farms farmers post will appear here on the map.",
+          )}
       </div>
     );
   }
   if (failed) {
     return (
       <div className="flex h-full items-center justify-center bg-[var(--surface-alt)] p-6 text-center text-sm text-[var(--dim)]">
-        ఇక్కడ మ్యాప్ పనిచేయడం లేదు — కింద ఉన్న జాబితాలో అన్ని పొలాలు, ధరలు,
-        ఫోన్ నంబర్లు ఉన్నాయి.
+        {failedText ??
+          L(
+            "ఇక్కడ మ్యాప్ పనిచేయడం లేదు — కింద ఉన్న జాబితాలో అన్ని పొలాలు, ధరలు, ఫోన్ నంబర్లు ఉన్నాయి.",
+            "The map isn't working here — the list below has every farm, price and phone number.",
+          )}
       </div>
     );
   }
-  return <div ref={containerRef} className="h-full w-full" aria-label="పొలాల మ్యాప్" />;
+  return (
+    <div
+      ref={containerRef}
+      className="h-full w-full"
+      aria-label={L("పొలాల మ్యాప్", "Farm map")}
+    />
+  );
 }
