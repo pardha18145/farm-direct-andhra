@@ -1288,6 +1288,19 @@ function HomeView({
   // tapped market is selected on the map as soon as it appears in
   // the (unfiltered) pin set — see the effect beside focusFarmId.
   const [boardFocusId, setBoardFocusId] = useState<string | null>(null);
+  // Crop focus for the map: set ONLY by a "See on map" tap that
+  // carries a crop — a price-comparison row, or a single price row
+  // inside an expanded market. It names the exact listing the buyer
+  // was comparing, so after the sheet closes and the search clears,
+  // that place's pin still stands for THAT crop (its price pill reads
+  // e.g. "Tomato ₹32/kg") instead of falling back to whatever listing
+  // the unfiltered list happens to put first. Cleared by a bare
+  // market-row "See on map", by a new search, or by the buyer
+  // selecting a different farm.
+  const [mapCropFocus, setMapCropFocus] = useState<{
+    farmId: string;
+    listingId: string;
+  } | null>(null);
 
   const listings = useMemo(
     () => query.data?.listings ?? [],
@@ -1510,7 +1523,15 @@ function HomeView({
   useEffect(() => {
     setUserView(null);
     setLocError(null);
-    if (search) setFocusView(null);
+    if (search) {
+      setFocusView(null);
+      // A new crop search supersedes an older "See on map" crop
+      // focus — the pins now stand for the new search's listings.
+      // (The clear-to-empty that showBoardOnMap itself performs
+      // does NOT clear the focus it just set: this branch only runs
+      // for a non-empty search.)
+      setMapCropFocus(null);
+    }
   }, [search]);
 
   const places: MapFarmPlace[] = useMemo(() => {
@@ -1532,7 +1553,21 @@ function HomeView({
       // wear another crop's price (the MVP pin showed the ₹16 potato
       // price under a tomato badge; the tomato it stood for is ₹32).
       // A place with no listings gets NO price pill at all.
-      const rep = farmListings[0];
+      // Crop focus wins over the first listing: a "See on map" tap
+      // from a comparison / price row names the ONE listing the
+      // buyer was looking at, and this pin must keep standing for
+      // that listing — its photo, crop badge, initial and price —
+      // even after the tap clears the search and the unfiltered
+      // list would put a different crop first (the MVP pin landing
+      // wearing a beans price instead of the compared Tomato ₹32).
+      const focus =
+        mapCropFocus && mapCropFocus.farmId === f.id
+          ? (farmListings.find((l) => l.id === mapCropFocus.listingId) ??
+            (boardQuery.data?.listings ?? []).find(
+              (l) => l.id === mapCropFocus.listingId,
+            ))
+          : undefined;
+      const rep = focus ?? farmListings[0];
       const market = isMarketFarm(f);
       const latestAt = farmListings.reduce(
         (m, l) => (l.createdAt > m ? l.createdAt : m),
@@ -1548,7 +1583,12 @@ function HomeView({
         lng: f.lng,
         photoUrl: f.farmPhotoUrl ?? rep?.photoUrl ?? null,
         priceLabel: rep
-          ? `₹${rep.priceInr.toLocaleString("en-IN")}/${unitPer(rep.unit as Unit, lang)}`
+          ? focus
+            ? // The focused pin names the crop as well as its price —
+              // "Tomato ₹32/kg" — so the buyer lands on the bazaar
+              // seeing the exact price they were comparing.
+              `${productName(rep, lang)} ₹${rep.priceInr.toLocaleString("en-IN")}/${unitPer(rep.unit as Unit, lang)}`
+            : `₹${rep.priceInr.toLocaleString("en-IN")}/${unitPer(rep.unit as Unit, lang)}`
           : undefined,
         emoji: rep
           ? productEmoji(rep.productEn)
@@ -1574,7 +1614,7 @@ function HomeView({
             : undefined,
       };
     });
-  }, [farms, listings, lang, L]);
+  }, [farms, listings, lang, L, mapCropFocus, boardQuery.data]);
 
   /**
    * What the map actually renders: the farm pins, plus — only after a
@@ -1632,6 +1672,23 @@ function HomeView({
     });
   };
 
+  /** Scroll one price row inside an expanded bazaar row into view.
+   *  Returns false when the row is not rendered (market collapsed or
+   *  the comparison view is showing instead), so callers can fall
+   *  back to the farm's own card/row. */
+  const scrollToListing = (listingId: string): boolean => {
+    const el = bazaarRef.current?.querySelector(
+      `[data-listing-row="${listingId}"]`,
+    );
+    if (!el) return false;
+    el.scrollIntoView({
+      block: "nearest",
+      inline: "center",
+      behavior: "smooth",
+    });
+    return true;
+  };
+
   // When the selection lands on a Rythu Bazaar (a pin tap, a list
   // handoff), expand that market's own row so its prices are on
   // screen, then scroll to the row once it has rendered. Guarded per
@@ -1644,13 +1701,25 @@ function HomeView({
     const farm = farms.find((f) => f.id === selectedFarmId);
     if (!farm || !isMarketFarm(farm)) return;
     autoExpandedFor.current = selectedFarmId;
-    if (expandedBazaarMemory === selectedFarmId) return;
-    setExpandedBazaar(selectedFarmId);
-    const t = setTimeout(() => scrollToFarm(selectedFarmId), 80);
+    if (expandedBazaarMemory !== selectedFarmId)
+      setExpandedBazaar(selectedFarmId);
+    // With a crop focus on this market, land on the compared crop's
+    // own price row inside the expanded prices, not just the row.
+    const focus = mapCropFocus;
+    const t = setTimeout(() => {
+      if (
+        focus &&
+        focus.farmId === selectedFarmId &&
+        scrollToListing(focus.listingId)
+      )
+        return;
+      scrollToFarm(selectedFarmId);
+    }, 80);
     return () => clearTimeout(t);
-    // scrollToFarm/setExpandedBazaar are stable enough for this handoff.
+    // scrollToFarm/scrollToListing/setExpandedBazaar are stable
+    // enough for this handoff.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedFarmId, farms]);
+  }, [selectedFarmId, farms, mapCropFocus]);
 
   const handleMapSelect = (index: number | null) => {
     if (index === null) {
@@ -1662,14 +1731,54 @@ function HomeView({
     setSelectedFarmId(farm.id);
     // A pin tap should reveal that farm's card — open the sheet for it.
     setSheetExpanded(true);
-    scrollToFarm(farm.id);
+    // Landed on this pin from a crop comparison? The sheet opens on
+    // the compared crop's own price row (highlighted inside the
+    // market's expanded prices — the auto-expand effect above also
+    // scrolls there), not just the farm's generic card. A tap on any
+    // OTHER farm ends the crop focus: that farm's pin goes back to
+    // standing for its own first listing.
+    const focus = mapCropFocus;
+    if (focus && focus.farmId === farm.id) {
+      setTimeout(() => {
+        if (!scrollToListing(focus.listingId)) scrollToFarm(farm.id);
+      }, 140);
+    } else {
+      if (focus) setMapCropFocus(null);
+      scrollToFarm(farm.id);
+    }
   };
 
   const handleCardSelect = (farmId: string) => {
+    // Only records the selection — the effect below turns it into a
+    // map select signal at the farm's CURRENT pin index.
     setSelectedFarmId(farmId);
-    const index = farms.findIndex((f) => f.id === farmId);
-    if (index >= 0) setSelectSignal({ index, nonce: Date.now() });
   };
+
+  // The pin index for the current selection, re-issued whenever the
+  // pin set changes under it. A "See on map" tap fires while the
+  // FILTERED pin set is on screen, but the tap itself clears the
+  // search, swapping in the unfiltered pin set a moment later and
+  // shifting every index — an index captured at tap time then
+  // selects the WRONG pin after the map remounts (or nothing at
+  // all). Re-issuing from the selection here makes the highlight
+  // follow the FARM across that swap, so the landed pin is the
+  // bazaar the buyer actually tapped.
+  const issuedSelectRef = useRef<{ farmId: string; index: number } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!selectedFarmId) {
+      issuedSelectRef.current = null;
+      return;
+    }
+    const index = farms.findIndex((f) => f.id === selectedFarmId);
+    if (index < 0) return;
+    const last = issuedSelectRef.current;
+    if (last && last.farmId === selectedFarmId && last.index === index)
+      return;
+    issuedSelectRef.current = { farmId: selectedFarmId, index };
+    setSelectSignal({ index, nonce: Date.now() });
+  }, [selectedFarmId, farms]);
 
   // Arriving from a list tab with a farm tapped: select that farm's pin
   // and scroll its card into view as soon as the farms have loaded.
@@ -1691,7 +1800,14 @@ function HomeView({
   // move selectPlace cannot do) and selects its pin. If a crop search
   // is filtering the map, it is cleared first and the selection lands
   // as soon as the market appears in the unfiltered pin set.
-  const showBoardOnMap = (farmId: string) => {
+  // A tap that carries a crop (a comparison row, or one price row in
+  // an expanded market) also passes its LISTING: the crop focus makes
+  // the landed pin stand for that exact crop and price (see the
+  // places memo), and a later tap on the pin reopens the sheet on
+  // that crop's highlighted price row. A bare market-row tap passes
+  // no listing and keeps the old behaviour — fly to the market pin
+  // and select it — clearing any older crop focus.
+  const showBoardOnMap = (farmId: string, listingId?: string) => {
     if (search) onSearchTextChange("");
     // A bazaar-row tap always wins the camera: drop any locate-me
     // override, which mapView otherwise ranks above focusView —
@@ -1709,6 +1825,7 @@ function HomeView({
       (boardQuery.data?.farms ?? []).find((f) => f.id === farmId);
     const coords = target ? farmCoords(target) : null;
     if (coords) setFocusView(coords);
+    setMapCropFocus(listingId ? { farmId, listingId } : null);
     setBoardFocusId(farmId);
     setSheetLevel("closed");
   };
@@ -2185,12 +2302,18 @@ function HomeView({
                       <button
                         key={l.id}
                         type="button"
-                        onClick={() => showBoardOnMap(f.id)}
+                        data-listing-row={l.id}
+                        onClick={() => showBoardOnMap(f.id, l.id)}
                         aria-label={L(
                           `${productName(l, lang)} — మ్యాప్‌లో ${f.farmerName} చూడండి`,
                           `${productName(l, lang)} — see ${f.farmerName} on the map`,
                         )}
-                        className="flex w-full items-center gap-2.5 border-t border-[var(--border)] py-2 text-left first:border-t-0"
+                        className={`flex w-full items-center gap-2.5 border-t border-[var(--border)] py-2 text-left first:border-t-0 ${
+                          mapCropFocus?.farmId === f.id &&
+                          mapCropFocus?.listingId === l.id
+                            ? "map-selected rounded-xl"
+                            : ""
+                        }`}
                       >
                         <span
                           aria-hidden
@@ -2446,7 +2569,7 @@ function HomeView({
                     </a>
                     <button
                       type="button"
-                      onClick={() => showBoardOnMap(f.id)}
+                      onClick={() => showBoardOnMap(f.id, l.id)}
                       aria-label={L(
                         `మ్యాప్‌లో ${f.farmerName} చూడండి`,
                         `See ${f.farmerName} on the map`,

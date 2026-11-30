@@ -1,8 +1,8 @@
-# Farm Direct Andhra — static site for farm.vertonow.in
+# FarmNest — static site for farm.vertonow.in
 
 A middleman-free marketplace: Andhra Pradesh farmers post their farm,
 GPS location, produce photos and prices; buyers find them on a
-Snapchat-style map, in stories, or by searching a crop, then call or
+Snapchat-style map, or by searching a crop, then call or
 visit the farmer directly. Telugu-first UI. No payment, no delivery,
 no commission.
 
@@ -49,7 +49,6 @@ npm run dev
   account tabs, farm detail, floating Telugu bottom nav
 - `src/MapView.tsx` + `src/map_helpers.mjs` + `public/hatch-maps.*` —
   interactive map with round photo pins, price pills, live pulse
-- `src/StoryViewer.tsx` — full-screen farm stories viewer
 - `src/FarmerForm.tsx` — one-screen farmer posting form (GPS location,
   product, price, photo)
 - `src/supabaseApi.ts` — ALL data access: direct Supabase reads/writes
