@@ -5,7 +5,7 @@
 // or moving domain touches just this file.
 export const APP_CONFIG = {
   /** Pilot display name. Renaming the product = changing this one line. */
-  appName: "Farm Direct Andhra",
+  appName: "FarmNest",
   /** Public site URL — used in share messages so farmers can forward a link. */
   siteUrl: "https://farm.vertonow.in",
   /** Supabase project (pilot, Mumbai / ap-south-1, Free tier). */

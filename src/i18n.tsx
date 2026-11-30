@@ -1,4 +1,4 @@
-// EN / TE language support for Farm Direct Andhra.
+// EN / TE language support for FarmNest.
 //
 // Telugu is the default (the app is Telugu-first). The EN/TE toggle in
 // the top area switches the WHOLE interface — labels, buttons,

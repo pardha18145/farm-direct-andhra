@@ -1,4 +1,4 @@
-// Reference data for Farm Direct Andhra: the 26 districts of Andhra
+// Reference data for FarmNest: the 26 districts of Andhra
 // Pradesh with approximate district-headquarters coordinates, and a
 // produce picker catalog with Telugu names.
 //
@@ -145,16 +145,38 @@ export function isMarketFarm(farm: { farmerName: string }): boolean {
 }
 
 /**
- * Date of the Vizag Rythu Bazar price list the loaded market prices
- * come from (AP Agriculture Marketing Department list for 28 Nov 2026,
- * loaded into Supabase on 2026-11-29). Market cards show this as the
- * price date — it is the price list's date, not the day the row was
- * typed in, and market prices go stale daily.
+ * Price-list dates, PER MARKET. Each Rythu Bazaar's loaded prices come
+ * from that market's own published price list, and the lists are NOT
+ * all from the same day — so the date is looked up by market, never
+ * one global date applied to every market:
+ * - MVP Rythu Bazaar (Visakhapatnam): AP Agriculture Marketing Dept
+ *   Vizag list for 28 Nov 2026, loaded into Supabase on 2026-11-29.
+ * - Patamata Rythu Bazaar (Vijayawada): retail list dated 24 Nov 2026
+ *   (news-reported), loaded 2026-11-30. NOT 28 Nov — do not relabel.
+ * A market with prices but no entry here returns null, and the UI
+ * falls back to the listing's own posted date instead of inventing
+ * one. Market prices go stale daily; the date is the price list's
+ * date, not the day the row was typed in.
  */
-export const MARKET_PRICE_DATE = {
-  te: "28 నవంబర్ 2026",
-  en: "28 Nov 2026",
-} as const;
+export const MARKET_PRICE_DATES: Array<{
+  match: RegExp;
+  te: string;
+  en: string;
+}> = [
+  { match: /\bmvp\b/i, te: "28 నవంబర్ 2026", en: "28 Nov 2026" },
+  { match: /patamata/i, te: "24 నవంబర్ 2026", en: "24 Nov 2026" },
+];
+
+/** The price-list date for one market, or null when it isn't recorded. */
+export function marketPriceDate(
+  farm: { farmerName: string },
+  lang: Lang,
+): string | null {
+  for (const d of MARKET_PRICE_DATES) {
+    if (d.match.test(farm.farmerName)) return d[lang];
+  }
+  return null;
+}
 
 export function unitLabel(unit: Unit, lang: Lang): string {
   return (lang === "en" ? UNIT_LABEL_EN : UNIT_LABEL)[unit];

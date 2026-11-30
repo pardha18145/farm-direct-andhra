@@ -339,12 +339,23 @@ export function FarmerForm({
 
   const create = useMutation({
     mutationFn: async () => {
+      // Only the farmer's REAL location is ever posted — the GPS fix
+      // or a pin they placed themselves. `spot` (the AP-centre picker
+      // starting point) must never be saved as the farm's location:
+      // that silently pinned GPS-less farms near Vijayawada.
+      if (!coords)
+        throw new Error(
+          L(
+            "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి లేదా మ్యాప్‌లో మీ ఊరు ఎంచుకోండి.",
+            "Location is needed to show your crop on the map — please allow location or pick your village on the map.",
+          ),
+        );
       return createFarm({
         farmerName: farmerName.trim(),
         phone: phone.trim(),
         village: village.trim(),
-        lat: spot.lat,
-        lng: spot.lng,
+        lat: coords.lat,
+        lng: coords.lng,
         listings: listings.map(listingPayload),
       });
     },
@@ -369,6 +380,19 @@ export function FarmerForm({
           "Write the 10-digit mobile number buyers will call.",
         ),
       );
+    // Location is REQUIRED to post: without it the farm would have no
+    // true place on the map, and no fallback point is ever invented
+    // for it. Open the location editor so the farmer can allow GPS or
+    // place the pin at their village right away.
+    if (!coords) {
+      setEditingLoc(true);
+      return setError(
+        L(
+          "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి లేదా మ్యాప్‌లో మీ ఊరు ఎంచుకోండి.",
+          "Location is needed to show your crop on the map — please allow location or pick your village on the map.",
+        ),
+      );
+    }
     for (const d of listings) {
       const err = listingError(d, L);
       if (err) return setError(err);
@@ -420,8 +444,10 @@ export function FarmerForm({
 
       {/* Location: taken automatically from GPS. A small pencil ✏️ beside
           it opens the editor — type the village / place name, nudge the
-          pin on a small map, or re-take the GPS fix. Nothing here is a
-          required field; posting stays one simple screen. */}
+          pin on a small map, or re-take the GPS fix. The location IS
+          required to post (see submit): with no GPS fix and no pin the
+          farmer places, there is no true place to put the farm on the
+          map, and no fallback point is ever invented for it. */}
       <section className="space-y-3">
         <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
           <div className="flex items-start gap-2">
@@ -458,8 +484,8 @@ export function FarmerForm({
               {gps === "failed" && (
                 <p className="mt-1 text-sm text-[var(--dim)]">
                   {L(
-                    "ఫోన్‌లో GPS ఆన్ చేసి మళ్ళీ ప్రయత్నించండి — లేదా ✏️ నొక్కి మీ ఊరి పేరు రాయండి, కొనేవారు కాల్ చేసి దారి అడుగుతారు.",
-                    "Turn on GPS and try again — or tap ✏️ and write your village name; buyers will call and ask the way.",
+                    "పోస్ట్ చేయడానికి స్థానం తప్పనిసరి — ఫోన్‌లో GPS ఆన్ చేసి మళ్ళీ ప్రయత్నించండి, లేదా ✏️ నొక్కి మ్యాప్‌లో మీ ఊరి దగ్గర పిన్ పెట్టండి.",
+                    "A location is required to post — turn on GPS and try again, or tap ✏️ and place the pin at your village on the map.",
                   )}
                 </p>
               )}

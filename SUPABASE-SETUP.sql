@@ -15,8 +15,17 @@ create table if not exists public.farms (
   lat double precision,
   lng double precision,
   photo_url text,
+  verified boolean not null default false,
   created_at timestamptz not null default now()
 );
+
+-- 1b. Verified badge (Step 1, 2026-11-29): a farm is "verified" only
+-- when the pilot team sets this directly in Supabase after meeting /
+-- calling the farmer. Default false — no farm is verified yet, and the
+-- app never writes this column, so a farmer cannot verify themselves.
+-- Safe to re-run on the existing project (adds the column if missing).
+alter table public.farms
+  add column if not exists verified boolean not null default false;
 
 -- 2. Listings table (one row per crop a farm is selling)
 create table if not exists public.listings (
@@ -35,17 +44,44 @@ create index if not exists listings_farm_id_idx on public.listings (farm_id);
 create index if not exists listings_product_en_idx on public.listings (product_en);
 create index if not exists listings_available_idx on public.listings (available_today);
 
--- 3. Row Level Security — pilot rules: anyone can read, anyone can post.
--- Tighten this later (e.g. phone OTP auth) before a public launch.
+-- 3. Row Level Security — pilot rules: anyone can READ, anyone can POST
+-- (insert a new farm / listing). NOBODY using the public app can UPDATE
+-- or DELETE an existing row.
 --
--- *** FIX ADDED 2026-11-29 (app wiring build) ***
+-- *** SECURITY FIX 2026-11-29 (competitor sold-out bug) ***
+-- Before this fix, the anon role had UPDATE + DELETE grants and
+-- "updatable/deletable by anyone" policies, and the farm page showed
+-- public "Sold out" / "Back on sale" / "Remove" buttons — so any
+-- visitor, including a competitor, could mark another farmer's crop
+-- sold out, put it back on sale, or delete the listing entirely.
+-- The fix, end to end:
+--   (a) the app no longer renders any availability toggle, edit or
+--       delete control on public views, and the client data layer no
+--       longer has update/delete functions at all;
+--   (b) below, the UPDATE/DELETE grants are REVOKED and the old
+--       update/delete policies are DROPPED (and NOT recreated), so
+--       even a hand-crafted PostgREST PATCH/DELETE with the public
+--       anon key is refused. Reads (SELECT) and posting (INSERT) keep
+--       working exactly as before.
+--   Availability changes now happen only two ways: a listing is
+--   "available today" for its day, or the farm's owner asks on
+--   WhatsApp and the pilot admin edits the row in the Supabase
+--   dashboard (the dashboard uses the service role, which bypasses
+--   RLS, so admin edits keep working). A real ownership check
+--   (phone OTP login) can loosen this later.
+-- This file is idempotent: run the whole file again in the SQL Editor
+-- to apply the tightening to the live pilot project.
+--
+-- *** EARLIER FIX 2026-11-29 (app wiring build) ***
 -- The first run of this file created the tables + policies but the app
 -- still got "42501 permission denied for table farms" from PostgREST:
 -- RLS policies alone are not enough — the anon / authenticated roles
--- also need table GRANTs. Run this whole file again (it is idempotent),
--- or just the GRANT + DELETE-policy block below, in the SQL Editor.
-grant select, insert, update, delete on public.farms to anon, authenticated;
-grant select, insert, update, delete on public.listings to anon, authenticated;
+-- also need table GRANTs. That is why the SELECT/INSERT grants below
+-- exist; UPDATE/DELETE are deliberately NOT granted any more.
+grant select, insert on public.farms to anon, authenticated;
+grant select, insert on public.listings to anon, authenticated;
+revoke update, delete on public.farms from anon, authenticated;
+revoke update, delete on public.listings from anon, authenticated;
 
 alter table public.farms enable row level security;
 alter table public.listings enable row level security;
@@ -58,9 +94,14 @@ drop policy if exists "farms insertable by anyone" on public.farms;
 create policy "farms insertable by anyone" on public.farms
   for insert with check (true);
 
+-- SECURITY FIX 2026-11-29: the old "updatable by anyone" and
+-- "deletable by anyone" policies are dropped here and deliberately NOT
+-- recreated. With no UPDATE/DELETE policy (and no UPDATE/DELETE grant
+-- above), RLS denies every public update/delete on both tables.
 drop policy if exists "farms updatable by anyone" on public.farms;
-create policy "farms updatable by anyone" on public.farms
-  for update using (true) with check (true);
+drop policy if exists "farms deletable by anyone" on public.farms;
+drop policy if exists "listings updatable by anyone" on public.listings;
+drop policy if exists "listings deletable by anyone" on public.listings;
 
 drop policy if exists "listings readable by anyone" on public.listings;
 create policy "listings readable by anyone" on public.listings
@@ -69,18 +110,6 @@ create policy "listings readable by anyone" on public.listings
 drop policy if exists "listings insertable by anyone" on public.listings;
 create policy "listings insertable by anyone" on public.listings
   for insert with check (true);
-
-drop policy if exists "listings updatable by anyone" on public.listings;
-create policy "listings updatable by anyone" on public.listings
-  for update using (true) with check (true);
-
-drop policy if exists "farms deletable by anyone" on public.farms;
-create policy "farms deletable by anyone" on public.farms
-  for delete using (true);
-
-drop policy if exists "listings deletable by anyone" on public.listings;
-create policy "listings deletable by anyone" on public.listings
-  for delete using (true);
 
 -- 4. Storage bucket for farm / produce photos
 insert into storage.buckets (id, name, public)

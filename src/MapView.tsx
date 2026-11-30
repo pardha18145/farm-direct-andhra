@@ -29,6 +29,9 @@ export interface MapFarmPlace extends PlaceRef {
   hot?: boolean;
   /** True when everything at this farm is sold out (pin face greys out). */
   dim?: boolean;
+  /** True when the place has NO listings at all — muted sand face and
+   *  no price pill, so an empty market never looks like one with prices. */
+  empty?: boolean;
   /** True when the farmer has something available today — green "online" dot on the pin face. */
   online?: boolean;
   /** True for the freshest farm (posted within the last day) — pin pulses with a sunny glow ring. */
@@ -102,7 +105,7 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange, c
   const placesKey = places
     .map(
       (p) =>
-        `${p.label}@${p.lat},${p.lng}#${p.photoUrl ?? ""}#${p.priceLabel ?? ""}#${p.emoji ?? ""}#${p.initial ?? ""}#${p.hot ? 1 : 0}${p.dim ? 1 : 0}${p.online ? 1 : 0}${p.fresh ? 1 : 0}#${p.freshLabel ?? ""}#${p.userDot ? 1 : 0}`,
+        `${p.label}@${p.lat},${p.lng}#${p.photoUrl ?? ""}#${p.priceLabel ?? ""}#${p.emoji ?? ""}#${p.initial ?? ""}#${p.hot ? 1 : 0}${p.dim ? 1 : 0}${p.empty ? 1 : 0}${p.online ? 1 : 0}${p.fresh ? 1 : 0}#${p.freshLabel ?? ""}#${p.userDot ? 1 : 0}`,
     )
     .join("|");
   const centerLat = center?.lat;
@@ -147,7 +150,7 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange, c
             p.fresh && p.freshLabel
               ? `<div class="fpin-fresh">⏱ ${escapeHtml(p.freshLabel)}</div>`
               : "";
-          return `<div class="fpin${selected ? " fpin--on" : ""}${p.dim ? " fpin--dim" : ""}"><div class="fpin-face">${pulse}<div class="fpin-img">${face}</div>${badge}${dot}</div>${price}${fresh}</div>`;
+          return `<div class="fpin${selected ? " fpin--on" : ""}${p.dim ? " fpin--dim" : ""}${p.empty ? " fpin--empty" : ""}"><div class="fpin-face">${pulse}<div class="fpin-img">${face}</div>${badge}${dot}</div>${price}${fresh}</div>`;
         },
         onSelectPlace: (index: number | null) => onSelectRef.current(index),
       },

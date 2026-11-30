@@ -79,8 +79,16 @@ export interface Farm {
   village: string;
   district: string;
   landmark: string | null;
-  lat: number;
-  lng: number;
+  /**
+   * The farmer's OWN coordinates (their GPS fix or a pin they placed
+   * themselves). Null when the farm has no real location — NEVER a
+   * fallback point: a farm without coordinates gets no map pin, no
+   * distance and no coordinate directions, rather than a fake pin at
+   * some default place (the old code silently used 16.5, 80.6 — near
+   * Vijayawada — for every location-less farm).
+   */
+  lat: number | null;
+  lng: number | null;
   farmPhotoUrl: string | null;
   /** Verified tick — true only when the pilot team set farms.verified
    * in Supabase. Defaults false; no farm is verified yet. */
@@ -110,9 +118,11 @@ export interface ListingsResponse {
    * EVERY farm/market place that belongs on the map — including places
    * with no listings yet (e.g. a Rythu Bazaar whose prices aren't
    * posted). A place must never vanish from the map or the place count
-   * just because it has nothing listed. With a search active, a place
-   * is included when it has a matching listing or its own name/place
-   * matches the search.
+   * just because it has nothing listed. Places WITHOUT real coordinates
+   * are not included: they get no pin until a real location exists
+   * (their listings still appear in the lists). With a search active,
+   * a place is included when it has a matching listing or its own
+   * name/place matches the search.
    */
   farms: Farm[];
   totalFarms: number;
@@ -207,12 +217,26 @@ function farmOut(farm: SupaFarm): Farm {
     village: farm.village ?? "",
     district: farm.district ?? "",
     landmark: null,
-    lat: farm.lat ?? 16.5,
-    lng: farm.lng ?? 80.6,
+    // Pass the stored coordinates through untouched. When a farm has
+    // none, lat/lng stay null — no invented fallback point (the old
+    // `?? 16.5 / ?? 80.6` put every location-less farm on the map near
+    // Vijayawada). Callers use farmCoords() and simply give such a
+    // farm no pin, no distance and no coordinate directions.
+    lat: farm.lat,
+    lng: farm.lng,
     farmPhotoUrl: farm.photo_url,
     verified: farm.verified === true,
     createdAt: farm.created_at,
   };
+}
+
+/** A farm's real coordinates, or null when it has none yet. */
+export function farmCoords(
+  farm: Farm,
+): { lat: number; lng: number } | null {
+  return farm.lat !== null && farm.lng !== null
+    ? { lat: farm.lat, lng: farm.lng }
+    : null;
 }
 
 function listingOut(listing: SupaListing, farm: Farm, today: string): Listing {
@@ -360,6 +384,8 @@ export async function listListings(args: {
   const matchedFarmIds = new Set(matched.map((l) => l.farm_id));
   const farmsOut = farmRows
     .filter((fr) => {
+      // No real coordinates → no map pin (never a fallback point).
+      if (fr.lat === null || fr.lng === null) return false;
       if (districtQ && (fr.district ?? "").toLowerCase() !== districtQ)
         return false;
       if (terms.length === 0) return true;
@@ -425,6 +451,16 @@ export async function createFarm(args: {
   if (!/^[6-9]\d{9}$/.test(phone))
     throw new Error(
       L("ఇది సరైన 10 అంకెల మొబైల్ నంబర్ లా లేదు — ఒకసారి చూసి మళ్ళీ రాయండి.", "That doesn't look like a valid 10-digit mobile number — check it and write it again."),
+    );
+  // A farm is never saved without its real location: no default or
+  // fallback point is ever written in its place (the form blocks the
+  // post first with this same message; this is the last-line guard).
+  if (!Number.isFinite(args.lat) || !Number.isFinite(args.lng))
+    throw new Error(
+      L(
+        "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి లేదా మ్యాప్‌లో మీ ఊరు ఎంచుకోండి.",
+        "Location is needed to show your crop on the map — please allow location or pick your village on the map.",
+      ),
     );
   const farmPhotoUrl = await uploadPhoto("farms", args.farmPhoto);
   const { data: farmRows, error } = await supabase

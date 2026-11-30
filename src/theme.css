@@ -127,6 +127,17 @@
   filter: grayscale(1);
   opacity: 0.75;
 }
+/* A place with NO listings yet (e.g. a Rythu Bazaar whose prices
+   aren't posted): the face drops the vivid green for a muted warm
+   sand and carries no price pill, so "no data here" is visible on
+   the map itself, not just in the list. */
+.fpin--empty .fpin-img {
+  background: #b3a284;
+}
+.fpin--empty .fpin-badge {
+  filter: grayscale(0.4);
+  opacity: 0.9;
+}
 /* Little crop-emoji badge overlapping the pin face, like the mockup. */
 .fpin-badge {
   position: absolute;
@@ -172,6 +183,18 @@
    to the tile canvas only — HTML pins and badges render above it. */
 .pastel-map .maplibregl-canvas {
   filter: saturate(1.18) brightness(1.01) contrast(1.06) sepia(0.04);
+}
+
+/* The map control's zoom/compass group normally hugs the top-right
+   corner — exactly where the floating top stack (brand row, search bar,
+   crop pills) lives, so the EN/TE toggle used to cover it and only its
+   compass caret poked out. On the map home the whole group drops below
+   the stack (~10.5rem of stack + the safe-area inset the stack's own
+   top padding uses), fully visible and tappable on the open map.
+   Scoped to .pastel-map so the small location-editor map in the farmer
+   form keeps the control in its corner. */
+.pastel-map .maplibregl-ctrl-top-right {
+  top: calc(10.5rem + env(safe-area-inset-top));
 }
 
 /* Green "online" dot on a pin whose farmer has something available today. */
