@@ -16,6 +16,7 @@ create table if not exists public.farms (
   lng double precision,
   photo_url text,
   verified boolean not null default false,
+  hide_phone boolean not null default false,
   created_at timestamptz not null default now()
 );
 
@@ -26,6 +27,14 @@ create table if not exists public.farms (
 -- Safe to re-run on the existing project (adds the column if missing).
 alter table public.farms
   add column if not exists verified boolean not null default false;
+
+-- 1c. Hide-my-number privacy flag: when true, the app never shows the
+-- farm's phone number to buyers and renders no Call button — WhatsApp
+-- is the only contact. The number stays on the row (WhatsApp links and
+-- the admin's sold-out/edit sender verification need it). Default
+-- false = number shown, exactly as before. Safe to re-run.
+alter table public.farms
+  add column if not exists hide_phone boolean not null default false;
 
 -- 2. Listings table (one row per crop a farm is selling)
 create table if not exists public.listings (

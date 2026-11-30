@@ -7,6 +7,7 @@ import {
   fileToBase64,
 } from "./supabaseApi";
 import {
+  AP_CENTRE,
   DISTRICTS,
   PRODUCTS,
   UNITS,
@@ -294,6 +295,14 @@ type GpsState = "finding" | "ok" | "failed" | "idle";
  *  can confirm whose place the pin is on before posting. */
 type LocSource = "gps" | "paste" | "search" | "pin" | null;
 
+/** Zoom of the editor mini-map while there is NO pin yet: a district-
+ *  level view centred on AP_CENTRE (a view only — never a location).
+ *  Kept at 10 so the whole visible map stays inside the tap guard in
+ *  MapView (a tap is accepted within 0.2° of the anchor): at zoom 10
+ *  this ~350px-wide map spans ~0.24° of longitude, so even an edge
+ *  tap lands ~0.12° from the anchor and is accepted. */
+const NO_PIN_ZOOM = 10;
+
 /** One result in the place search: a real geocoded place (an Andhra
  *  Pradesh district HQ from the local list, or a Nominatim result
  *  biased to India / Andhra Pradesh) the poster can pick. Picking it
@@ -320,9 +329,6 @@ function nearestDistrictName(c: { lat: number; lng: number }): string | null {
   return best;
 }
 
-/** One nudge step for the pin on the mini map: ~120 metres. */
-const NUDGE = 0.0011;
-
 export function FarmerForm({
   onDone,
   onCancel,
@@ -333,6 +339,9 @@ export function FarmerForm({
   const { L } = useLang();
   const [farmerName, setFarmerName] = useState("");
   const [phone, setPhone] = useState("");
+  // Privacy choice: hide the number from buyers (no number shown, no
+  // Call button — WhatsApp only). Default OFF = number shown, as today.
+  const [hidePhone, setHidePhone] = useState(false);
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [gps, setGps] = useState<GpsState>("idle");
   // The place name OF THE PIN — set only from the same source that set
@@ -345,21 +354,23 @@ export function FarmerForm({
   const [listings, setListings] = useState<ListingDraft[]>([emptyListing()]);
   const [error, setError] = useState<string | null>(null);
   // Location editing: GPS is the automatic default; the small pencil
-  // opens the editor — ONE place box (search a place name, or paste a
-  // Maps link / coordinates), the mini-map pin nudge, GPS re-take.
+  // opens the editor — tap the mini-map to drop the pin, re-take GPS,
+  // or use the one small village-name box under the map as a shortcut.
   const [editingLoc, setEditingLoc] = useState(false);
   const [locEdited, setLocEdited] = useState(false);
   const [locSource, setLocSource] = useState<LocSource>(null);
   // True once the poster has set a location THEMSELVES (picked search
-  // result, pasted link or pin nudge). The automatic GPS fix must
+  // result, pasted link or map tap). The automatic GPS fix must
   // never overwrite it — the admin posting for a seller would
   // otherwise watch the seller's pin silently jump back to the
   // admin's own phone (or the GPS resolving late would clobber the
   // picked/pasted place).
   const userSetLoc = useRef(false);
   const triedGps = useRef(false);
-  // The ONE place box: a place name to search, OR a pasted Google Maps
-  // link / shared location / plain coordinates — one input, one flow.
+  // The village-name shortcut box under the map. Behind the scenes it
+  // still resolves a pasted Google Maps link / shared location /
+  // plain coordinates (a seller's WhatsApp location), but the UI
+  // never advertises that — it is presented as a name box only.
   const [placeText, setPlaceText] = useState("");
   const [remoteResults, setRemoteResults] = useState<PlaceResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -466,25 +477,28 @@ export function FarmerForm({
   }, []);
 
   // The pin exists ONLY at real coordinates — the farmer's GPS fix, a
-  // pasted seller location, or a nudge of one of those. There is no
-  // default starting point any more: the old `coords ?? AP_CENTRE`
-  // base showed the pin near Vijayawada (16.5, 80.6) whenever GPS had
-  // no fix, and the first nudge tap then SAVED that Vijayawada point
-  // as the farm's location.
-  const nudgePin = (dLat: number, dLng: number) => {
-    if (!coords) return;
-    const c = {
-      lat: Math.min(90, Math.max(-90, coords.lat + dLat)),
-      lng: Math.min(180, Math.max(-180, coords.lng + dLng)),
-    };
-    // A ~120 m nudge stays in the same locality, so the pin's name
-    // still belongs to it; just retire any in-flight name lookup for
-    // the pre-nudge point.
-    coordsKey.current = `${c.lat},${c.lng}`;
-    setCoords(c);
-    setLocEdited(true);
+  // picked village, a pasted seller location, or a tap on the map.
+  // There is no default starting point any more: the old
+  // `coords ?? AP_CENTRE` base showed the pin near Vijayawada
+  // (16.5, 80.6) whenever GPS had no fix, and moving it from there
+  // then SAVED that Vijayawada point as the farm's location.
+  // A tap on the mini-map drops the pin at exactly the tapped spot;
+  // applyCoords reverse-geocodes the name of that exact point, so the
+  // name and coordinates under the map always belong together. This
+  // is also the FIRST location a no-GPS poster ever sets: with no pin
+  // yet the mini-map is centred on AP_CENTRE with invisible anchor
+  // markers (see the editor render below), and a tap there goes
+  // through this same path — the default centre itself is never saved.
+  const handleMapTap = (c: { lat: number; lng: number }) => {
+    applyCoords(c, "pin");
     userSetLoc.current = true;
-    if (locSource === "gps" || locSource === null) setLocSource("pin");
+    setLocError(null);
+    setLocNote(
+      L(
+        "✓ పిన్ ఇక్కడ పెట్టాం — సరిగ్గా ఉంటే “అయింది ✓” నొక్కండి.",
+        "✓ Pin placed here — if it looks right, tap “Done ✓”.",
+      ),
+    );
   };
 
   const setFromPaste = (p: ParsedLocation) => {
@@ -494,8 +508,8 @@ export function FarmerForm({
     const near = nearestDistrictName(p);
     setLocNote(
       L(
-        `✓ పిన్ ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} వద్ద పెట్టాం${p.placeName ? ` · ${p.placeName}` : near ? ` · ${near} దగ్గర` : ""} — కింద మ్యాప్‌లో చూసి, సరిగ్గా ఉంటే “అయింది ✓” నొక్కండి.`,
-        `✓ Pin set to ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}${p.placeName ? ` · ${p.placeName}` : near ? ` · near ${near}` : ""} — check it on the map below, then tap “Done ✓”.`,
+        `✓ పిన్ ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} వద్ద పెట్టాం${p.placeName ? ` · ${p.placeName}` : near ? ` · ${near} దగ్గర` : ""} — పైన మ్యాప్‌లో చూసి, సరిగ్గా ఉంటే “అయింది ✓” నొక్కండి.`,
+        `✓ Pin set to ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}${p.placeName ? ` · ${p.placeName}` : near ? ` · near ${near}` : ""} — check it on the map above, then tap “Done ✓”.`,
       ),
     );
   };
@@ -648,8 +662,8 @@ export function FarmerForm({
     setLocError(null);
     setLocNote(
       L(
-        `✓ పిన్ ${r.name} వద్ద పెట్టాం (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}) — కింద మ్యాప్‌లో చూసి, సరిగ్గా ఉంటే “అయింది ✓” నొక్కండి.`,
-        `✓ Pin set at ${r.name} (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}) — check it on the map below, then tap “Done ✓”.`,
+        `✓ పిన్ ${r.name} వద్ద పెట్టాం (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}) — పైన మ్యాప్‌లో చూసి, సరిగ్గా ఉంటే “అయింది ✓” నొక్కండి.`,
+        `✓ Pin set at ${r.name} (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}) — check it on the map above, then tap “Done ✓”.`,
       ),
     );
   };
@@ -657,14 +671,14 @@ export function FarmerForm({
   const create = useMutation({
     mutationFn: async () => {
       // Only a REAL location is ever posted — the poster's GPS fix,
-      // the seller's pasted location, or a nudge of one of those.
+      // the seller's pasted location, or a tap on the map.
       // There is no default point to fall back to: with no real
       // location the post is blocked here.
       if (!coords)
         throw new Error(
           L(
-            "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి, లేదా ✏️ నొక్కి మీ ఊరు వెతకండి / అమ్మేవారు పంపిన స్థాన లింక్ అతికించండి.",
-            "Location is needed to show your crop on the map — please allow location, or tap ✏️ and search for your place / paste the seller's location link.",
+            "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి, లేదా ✏️ నొక్కి మ్యాప్‌పై నొక్కి పిన్ పెట్టండి.",
+            "Location is needed to show your crop on the map — please allow location, or tap ✏️ and drop the pin on the map.",
           ),
         );
       return createFarm({
@@ -673,6 +687,7 @@ export function FarmerForm({
         village: placeName.trim(),
         lat: coords.lat,
         lng: coords.lng,
+        hidePhone,
         listings: listings.map(listingPayload),
       });
     },
@@ -705,8 +720,8 @@ export function FarmerForm({
       setEditingLoc(true);
       return setError(
         L(
-          "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి, లేదా ✏️ నొక్కి మీ ఊరు వెతకండి / అమ్మేవారు పంపిన స్థాన లింక్ అతికించండి.",
-          "Location is needed to show your crop on the map — please allow location, or tap ✏️ and search for your place / paste the seller's location link.",
+          "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి, లేదా ✏️ నొక్కి మ్యాప్‌పై నొక్కి పిన్ పెట్టండి.",
+          "Location is needed to show your crop on the map — please allow location, or tap ✏️ and drop the pin on the map.",
         ),
       );
     }
@@ -720,9 +735,6 @@ export function FarmerForm({
   const inputCls =
     "mt-1 w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)]";
   const labelCls = "text-sm font-semibold text-[var(--text)]";
-
-  const nudgeBtn =
-    "flex h-10 w-10 items-center justify-center rounded-full bg-[var(--surface)] text-base font-bold text-[#14532d] shadow-md ring-1 ring-black/10";
 
   return (
     <div className="space-y-6">
@@ -744,7 +756,9 @@ export function FarmerForm({
           <label htmlFor="farmer-phone" className={labelCls}>
             {L("మొబైల్ నంబర్", "Mobile number")}{" "}
             <span className="font-normal text-[var(--dim)]">
-              {L("— కొనేవారు ఈ నంబర్‌కే కాల్ చేస్తారు", "— buyers will call this number")}
+              {hidePhone
+                ? L("— రహస్యంగా ఉంటుంది, WhatsApp కోసం మాత్రమే", "— kept private, for WhatsApp only")
+                : L("— కొనేవారు ఈ నంబర్‌కే కాల్ చేస్తారు", "— buyers will call this number")}
             </span>
           </label>
           <input
@@ -756,17 +770,52 @@ export function FarmerForm({
             onChange={(e) => setPhone(e.target.value)}
             className={inputCls}
           />
+          {/* Privacy toggle: one switch row. ON = the number is never
+              shown to buyers and there is no Call button on any of
+              this farm's cards — WhatsApp is the only contact. The
+              number is still saved (WhatsApp + admin checks need it);
+              it is simply never displayed. Default OFF. */}
+          <div className="mt-3 flex items-center gap-3 rounded-2xl bg-[var(--surface-alt)] px-3.5 py-3 ring-1 ring-black/5">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-[var(--text)]">
+                {L("🔒 నా నంబర్ కొనేవారికి దాచండి", "🔒 Hide my number from buyers")}
+              </p>
+              <p className="mt-0.5 text-xs font-semibold text-[var(--dim)]">
+                {L(
+                  "కాల్స్ రావు, నంబర్ కనిపించదు. కొనేవారు WhatsApp లోనే మాట్లాడగలరు.",
+                  "No calls, no number shown. Buyers can only WhatsApp you.",
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={hidePhone}
+              aria-label={L("నా నంబర్ కొనేవారికి దాచండి", "Hide my number from buyers")}
+              onClick={() => setHidePhone((v) => !v)}
+              className={`relative h-8 w-[52px] shrink-0 rounded-full shadow-inner transition-colors ${
+                hidePhone ? "bg-[var(--accent)]" : "bg-[#cfc4a8]"
+              }`}
+            >
+              <span
+                aria-hidden
+                className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                  hidePhone ? "left-[22px]" : "left-1"
+                }`}
+              />
+            </button>
+          </div>
         </div>
       </section>
 
       {/* Location: taken automatically from GPS. A small pencil ✏️ beside
-          it opens the editor — ONE place box (search a place name and
-          pick it, or paste the seller's sent Maps link / coordinates),
-          nudge the pin on a small map, or re-take the GPS fix. The
-          place name shown is always the pin's own name. The location
-          IS required to post (see submit): with no GPS fix and no real
-          location entered, there is no true place to put the farm on
-          the map, and no fallback point is ever invented for it. */}
+          it opens the editor — tap the mini-map to drop the pin at the
+          exact spot, re-take the GPS fix, or use the small village-name
+          box under the map as a shortcut. The place name shown is
+          always the pin's own name. The location IS required to post
+          (see submit): with no GPS fix and no real location entered,
+          there is no true place to put the farm on the map, and no
+          fallback point is ever invented for it. */}
       <section className="space-y-3">
         <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
           <div className="flex items-start gap-2">
@@ -835,8 +884,8 @@ export function FarmerForm({
               {gps === "failed" && !coords && (
                 <p className="mt-1 text-sm text-[var(--dim)]">
                   {L(
-                    "పోస్ట్ చేయడానికి స్థానం తప్పనిసరి — ఫోన్‌లో GPS ఆన్ చేసి మళ్ళీ ప్రయత్నించండి, లేదా ✏️ నొక్కి మీ ఊరు వెతకండి / అమ్మేవారు పంపిన స్థాన లింక్ అతికించండి.",
-                    "A location is required to post — turn on GPS and try again, or tap ✏️ and search for your place / paste the location link the seller sent.",
+                    "పోస్ట్ చేయడానికి స్థానం తప్పనిసరి — ఫోన్‌లో GPS ఆన్ చేసి మళ్ళీ ప్రయత్నించండి, లేదా ✏️ నొక్కి మ్యాప్‌పై నొక్కి పిన్ పెట్టండి.",
+                    "A location is required to post — turn on GPS and try again, or tap ✏️ and drop the pin on the map.",
                   )}
                 </p>
               )}
@@ -855,34 +904,107 @@ export function FarmerForm({
 
           {editingLoc && (
             <div className="mt-3 space-y-3 border-t border-[var(--border)] pt-3 pb-1">
-              {/* ONE place box, ONE flow. Type a village / town name and
-                  PICK a result — the pin, the mini-map and the place
-                  name all become that result's own (geocoded, Andhra
-                  Pradesh first, never the phone's city). The same box
-                  also accepts a pasted Google Maps link / shared
-                  location / coordinates from a seller's WhatsApp
-                  message. There is no separate village box: a free-typed
-                  name over GPS coordinates in another city was the
-                  Scarborough bug. */}
+              {/* The map IS the picker: one short instruction line,
+                  then the mini-map — tap anywhere on it and the pin
+                  drops at exactly that spot, with the name +
+                  coordinates line under the map updating to the tapped
+                  point (reverse-geocoded). No arrow buttons anywhere.
+                  Under the map sits ONE small village-name box, a
+                  shortcut only: pick a suggestion and the pin moves
+                  there; a name that matches nothing says plainly to
+                  tap the map instead and leaves the pin where it is.
+                  (Behind the scenes the box still resolves a pasted
+                  Maps link / coordinates from a seller's WhatsApp
+                  message — the UI never advertises it.) */}
+              <p className="text-sm font-semibold text-[var(--text)]">
+                {L(
+                  "👆 మీ పొలం ఉన్న చోట మ్యాప్‌పై నొక్కి పిన్ పెట్టండి.",
+                  "👆 Tap the map to drop the pin on your farm.",
+                )}
+              </p>
+              <div>
+                {/* The mini-map renders ALWAYS — with no GPS fix and
+                    no pin yet it used to be replaced by a text panel,
+                    which left a no-GPS poster with no map to tap even
+                    though tapping is the primary picker. With no pin
+                    it now centres on AP_CENTRE at a district-level
+                    zoom as a VIEW ONLY (never saved — posting still
+                    requires a real location) and carries NO visible
+                    pin: the two places are invisible calibration
+                    anchors at the centre and a known +0.01° longitude
+                    east of it, which is exactly the marker pair
+                    MapView's tap conversion anchors on, so a tap
+                    drops the pin at the tapped spot through the same
+                    handleMapTap path as when a pin already exists.
+                    Once a pin exists the map centres on it at street
+                    zoom, as before. */}
+                <div className="relative h-52 overflow-hidden rounded-2xl ring-1 ring-black/10">
+                  <FarmMap
+                    places={
+                      coords
+                        ? [
+                            {
+                              label: L("మీ పొలం", "Your farm"),
+                              lat: coords.lat,
+                              lng: coords.lng,
+                              initial: "📍",
+                            },
+                          ]
+                        : [
+                            {
+                              label: "",
+                              lat: AP_CENTRE.lat,
+                              lng: AP_CENTRE.lng,
+                              calibration: true,
+                            },
+                            {
+                              label: "",
+                              lat: AP_CENTRE.lat,
+                              lng: AP_CENTRE.lng + 0.01,
+                              calibration: true,
+                            },
+                          ]
+                    }
+                    selectSignal={null}
+                    onSelect={() => {}}
+                    onMapTap={handleMapTap}
+                    center={coords ?? AP_CENTRE}
+                    zoom={coords ? 16 : NO_PIN_ZOOM}
+                    failedText={L(
+                      "ఇక్కడ మ్యాప్ పనిచేయడం లేదు — GPS మళ్ళీ తీసుకోండి, లేదా కింద మీ ఊరు పేరు రాసి ఎంచుకోండి.",
+                      "The map isn't working here — re-take GPS, or type your village name below and pick it.",
+                    )}
+                  />
+                </div>
+                {!coords && (
+                  <p className="mt-1.5 text-xs text-[var(--dim)]">
+                    {L(
+                      "ఇంకా పిన్ లేదు — పైన మ్యాప్‌పై నొక్కండి, లేదా “🎯 నా స్థానం” నొక్కండి, లేదా కింద మీ ఊరు పేరు రాసి ఎంచుకోండి. నిజమైన స్థానం లేకుండా పోస్ట్ కాదు.",
+                      "No pin yet — tap the map above, tap “🎯 My location”, or type your village name below and pick it. Nothing posts without a real location.",
+                    )}
+                  </p>
+                )}
+                {coords && (
+                  <p className="mt-1.5 text-xs text-[var(--dim)]">
+                    📍{" "}
+                    {placeName.trim()
+                      ? placeName.trim()
+                      : L("పేరు ఇంకా తెలియదు", "Name not known yet")}{" "}
+                    · {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+                  </p>
+                )}
+              </div>
+
               <div className="rounded-2xl bg-[var(--surface)] p-3 ring-1 ring-black/5">
                 <label htmlFor="place-search" className={labelCls}>
-                  {L("📍 మీ ఊరు / స్థానం వెతకండి", "📍 Search for your place")}
+                  {L("లేదా మీ ఊరు పేరు రాయండి", "Or type your village name")}
                 </label>
-                <p className="mt-1 text-xs text-[var(--dim)]">
-                  {L(
-                    "మీ ఊరు లేదా పట్టణం పేరు రాసి, కింద జాబితా నుండి ఎంచుకోండి — పిన్ ఆ స్థానానికే వెళ్తుంది. వేరేవారి కోసం పోస్ట్ చేస్తున్నారా? వారు WhatsApp లో పంపిన Google Maps లింక్ లేదా కోఆర్డినేట్లు కూడా ఇదే పెట్టెలో అతికించవచ్చు.",
-                    "Type your village or town name and pick it from the list below — the pin moves to that place. Posting for someone else? You can also paste the Google Maps link or coordinates they sent on WhatsApp into this same box.",
-                  )}
-                </p>
                 <input
                   id="place-search"
                   type="text"
                   autoComplete="off"
-                  aria-label={L("ఊరు వెతకండి, లేదా స్థాన లింక్ అతికించండి", "Search for a place, or paste a location link")}
-                  placeholder={L(
-                    "ఉదా: అనకాపల్లి — లేదా Maps లింక్ / 17.73, 83.27 అతికించండి",
-                    "e.g. Anakapalli — or paste a Maps link / 17.73, 83.27",
-                  )}
+                  aria-label={L("ఊరు పేరు రాయండి", "Type your village name")}
+                  placeholder={L("ఉదా: అనకాపల్లి", "e.g. Anakapalli")}
                   value={placeText}
                   onChange={(e) => {
                     setPlaceText(e.target.value);
@@ -937,8 +1059,8 @@ export function FarmerForm({
                         {searching
                           ? L("వెతుకుతోంది…", "Searching…")
                           : L(
-                              "ఆ పేరుతో స్థానం దొరకలేదు — జిల్లా / పట్టణం పేరు ప్రయత్నించండి, లేదా Maps లింక్ అతికించండి.",
-                              "No place found with that name — try the district / town name, or paste a Maps link.",
+                              "ఆ పేరు కనుగొనలేకపోయాం — బదులుగా పైన మ్యాప్‌పై నొక్కండి.",
+                              "Couldn't find that name — tap the map instead.",
                             )}
                       </p>
                     );
@@ -957,83 +1079,17 @@ export function FarmerForm({
                 )}
               </div>
 
-              <div>
-                <p className="text-sm font-semibold text-[var(--text)]">
-                  {L("మ్యాప్‌లో పిన్", "Pin on the map")}
-                </p>
-                {coords && (
-                  <p className="mt-0.5 text-xs text-[var(--dim)]">
-                    📍{" "}
-                    {placeName.trim()
-                      ? placeName.trim()
-                      : L("పేరు ఇంకా తెలియదు", "Name not known yet")}{" "}
-                    · {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
-                  </p>
-                )}
-                {coords ? (
-                  <div className="relative mt-1.5 h-44 overflow-hidden rounded-2xl ring-1 ring-black/10">
-                    <FarmMap
-                      places={[
-                        {
-                          label: L("మీ పొలం", "Your farm"),
-                          lat: coords.lat,
-                          lng: coords.lng,
-                          initial: "📍",
-                        },
-                      ]}
-                      selectSignal={null}
-                      onSelect={() => {}}
-                      center={coords}
-                      zoom={16}
-                      failedText={L(
-                        "ఇక్కడ మ్యాప్ పనిచేయడం లేదు — బాణాలతో పిన్ జరపవచ్చు, లేదా GPS మళ్ళీ తీసుకోండి.",
-                        "The map isn't working here — you can still move the pin with the arrows, or re-take GPS.",
-                      )}
-                    />
-                  </div>
-                ) : (
-                  <div className="mt-1.5 flex h-44 items-center justify-center rounded-2xl bg-[var(--surface)] px-4 text-center text-sm text-[var(--dim)] ring-1 ring-black/10">
-                    {L(
-                      "ఇంకా పిన్ లేదు — పైన మీ ఊరు వెతికి ఎంచుకోండి, లింక్ అతికించండి, లేదా GPS వాడండి. నిజమైన స్థానం లేకుండా పోస్ట్ కాదు.",
-                      "No pin yet — search and pick your place above, paste a link, or use GPS. Nothing posts without a real location.",
-                    )}
-                  </div>
-                )}
-                <div className="mt-2 flex items-center justify-between gap-2">
-                  <p className="min-w-0 text-xs text-[var(--dim)]">
-                    {coords
-                      ? L(
-                          "పిన్ కొంచెం తప్పుగా ఉంటే బాణాలతో జరపండి (ఒక్క నొక్కుకు ~120 మీ.)",
-                          "If the pin is a little off, move it with the arrows (~120 m per tap)",
-                        )
-                      : L(
-                          "ముందు స్థానం పెట్టండి — అప్పుడే బాణాలతో పిన్ జరపవచ్చు.",
-                          "Set a location first — then the arrows can fine-tune the pin.",
-                        )}
-                  </p>
-                  <div className="grid shrink-0 grid-cols-3 gap-1" aria-label={L("పిన్ జరపండి", "Move the pin")}>
-                    <span />
-                    <button type="button" disabled={!coords} onClick={() => nudgePin(NUDGE, 0)} aria-label={L("పిన్‌ను పైకి జరపండి", "Move pin up")} className={`${nudgeBtn} disabled:opacity-40`}>↑</button>
-                    <span />
-                    <button type="button" disabled={!coords} onClick={() => nudgePin(0, -NUDGE)} aria-label={L("పిన్‌ను ఎడమకు జరపండి", "Move pin left")} className={`${nudgeBtn} disabled:opacity-40`}>←</button>
-                    <button type="button" disabled={!coords} onClick={() => nudgePin(-NUDGE, 0)} aria-label={L("పిన్‌ను కిందికి జరపండి", "Move pin down")} className={`${nudgeBtn} disabled:opacity-40`}>↓</button>
-                    <button type="button" disabled={!coords} onClick={() => nudgePin(0, NUDGE)} aria-label={L("పిన్‌ను కుడికి జరపండి", "Move pin right")} className={`${nudgeBtn} disabled:opacity-40`}>→</button>
-                  </div>
-                </div>
-              </div>
-
               {/* Sticky action row: while the editor is open these two
                   buttons stay pinned ABOVE the floating bottom bar /
-                  shell toolbar with clear spacing, fully tappable —
-                  they used to sit at the very bottom edge, half-hidden
-                  behind the bar. */}
+                  keyboard with clear spacing, fully visible and
+                  tappable — never half-hidden behind the bar. */}
               <div className="sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-10 -mx-1 flex gap-2 rounded-3xl bg-[var(--surface-alt)] px-1 py-2">
                 <button
                   type="button"
                   onClick={() => findLocation(true)}
                   className="flex-1 rounded-full bg-[var(--surface)] px-4 py-3 text-sm font-bold text-[#14532d] shadow-sm ring-1 ring-black/10"
                 >
-                  {L("📍 నా GPS స్థానం మళ్ళీ తీసుకోండి", "📍 Re-take my GPS location")}
+                  {L("🎯 నా స్థానం", "🎯 My location")}
                 </button>
                 <button
                   type="button"
@@ -1128,10 +1184,15 @@ export function FarmerForm({
         </button>
       </div>
       <p className="pb-2 text-center text-xs text-[var(--dim)]">
-        {L(
-          "కమిషన్ లేదు, మధ్యవర్తి లేదు. మీ నంబర్ కొనేవారికి కనిపిస్తుంది — వారు నేరుగా మీకే కాల్ చేస్తారు.",
-          "No commission, no middleman. Your number is shown to buyers — they call you directly.",
-        )}
+        {hidePhone
+          ? L(
+              "కమిషన్ లేదు, మధ్యవర్తి లేదు. మీ నంబర్ కొనేవారికి కనిపించదు — వారు WhatsApp లోనే మాట్లాడతారు.",
+              "No commission, no middleman. Your number stays hidden from buyers — they can only WhatsApp you.",
+            )
+          : L(
+              "కమిషన్ లేదు, మధ్యవర్తి లేదు. మీ నంబర్ కొనేవారికి కనిపిస్తుంది — వారు నేరుగా మీకే కాల్ చేస్తారు.",
+              "No commission, no middleman. Your number is shown to buyers — they call you directly.",
+            )}
       </p>
     </div>
   );

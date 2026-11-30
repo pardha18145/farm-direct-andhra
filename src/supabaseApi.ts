@@ -36,6 +36,11 @@ interface SupaFarm {
    * cannot mark themselves verified. Column may be absent on older
    * setups, hence optional; anything but true reads as false. */
   verified?: boolean | null;
+  /** Farmer's privacy choice: hide the phone number from buyers (no
+   * number shown, no Call button — WhatsApp only). Set from the Post
+   * your farm form. Column may be absent until the setup SQL is run,
+   * hence optional; anything but true reads as false (number shown). */
+  hide_phone?: boolean | null;
   created_at: string;
 }
 
@@ -93,6 +98,11 @@ export interface Farm {
   /** Verified tick — true only when the pilot team set farms.verified
    * in Supabase. Defaults false; no farm is verified yet. */
   verified: boolean;
+  /** Privacy: when true, buyers never see this farm's phone number
+   * and get no Call button — WhatsApp is the only contact. The number
+   * itself is still on the row (WhatsApp links + admin verification
+   * need it); it is simply never rendered. Defaults false. */
+  hidePhone: boolean;
   createdAt: string;
 }
 
@@ -226,6 +236,7 @@ function farmOut(farm: SupaFarm): Farm {
     lng: farm.lng,
     farmPhotoUrl: farm.photo_url,
     verified: farm.verified === true,
+    hidePhone: farm.hide_phone === true,
     createdAt: farm.created_at,
   };
 }
@@ -445,6 +456,8 @@ export async function createFarm(args: {
   lat: number;
   lng: number;
   farmPhoto?: PhotoInput | null;
+  /** Hide the number from buyers (WhatsApp-only contact). */
+  hidePhone?: boolean;
   listings: ListingInput[];
 }): Promise<{ farmId: string; listingIds: string[] }> {
   const phone = normalisePhone(args.phone);
@@ -463,18 +476,29 @@ export async function createFarm(args: {
       ),
     );
   const farmPhotoUrl = await uploadPhoto("farms", args.farmPhoto);
-  const { data: farmRows, error } = await supabase
+  const farmRow = {
+    name: args.farmerName,
+    phone,
+    village: args.village || null,
+    district: args.district || null,
+    lat: args.lat,
+    lng: args.lng,
+    photo_url: farmPhotoUrl,
+  };
+  // hide_phone is a newer column: if the live table doesn't have it
+  // yet (setup SQL not re-run), PostgREST refuses the insert — retry
+  // without the flag rather than failing the whole post. The number
+  // then shows until the column exists, which is the safe default.
+  let { data: farmRows, error } = await supabase
     .from("farms")
-    .insert({
-      name: args.farmerName,
-      phone,
-      village: args.village || null,
-      district: args.district || null,
-      lat: args.lat,
-      lng: args.lng,
-      photo_url: farmPhotoUrl,
-    })
+    .insert({ ...farmRow, hide_phone: args.hidePhone === true })
     .select();
+  if (error) {
+    ({ data: farmRows, error } = await supabase
+      .from("farms")
+      .insert(farmRow)
+      .select());
+  }
   if (error) throw supaError("పొలం సేవ్ కాలేదు", "The farm couldn't be saved");
   const farmId = (farmRows ?? [])[0]?.id as string | undefined;
   if (!farmId) throw new Error(L("పొలం సేవ్ కాలేదు — మళ్ళీ ప్రయత్నించండి.", "The farm couldn't be saved — please try again."));

@@ -746,6 +746,58 @@ function NoPricesBadge() {
 }
 
 /**
+ * Small note shown wherever a farm HID its number (farms.hide_phone):
+ * the buyer sees no number and no Call button, so this line explains
+ * why — WhatsApp is the only contact. The number itself is never
+ * rendered anywhere when the farm is hidden.
+ */
+function NumberHiddenNote({ className }: { className?: string }) {
+  const { L } = useLang();
+  return (
+    <p className={`text-xs font-bold text-[var(--dim)] ${className ?? ""}`}>
+      🔒 {L("నంబర్ అమ్మకందారు దాచారు", "Number hidden by seller")}
+    </p>
+  );
+}
+
+/**
+ * The flex-1 WhatsApp pill that takes the Call button's place on a
+ * card whose farm hid its number — WhatsApp becomes the card's main
+ * contact action (the wa.me link still carries the number behind the
+ * scenes; it is never shown as text).
+ */
+function WhatsAppMainButton({
+  farm,
+  productTe,
+  productEn,
+  small,
+}: {
+  farm: Farm;
+  productTe?: string | null;
+  productEn?: string;
+  small?: boolean;
+}) {
+  const { lang, L } = useLang();
+  return (
+    <a
+      href={whatsappUrl(farm.phone, lang, productTe, productEn)}
+      target="_blank"
+      rel="noopener"
+      aria-label={L(
+        `${farm.farmerName} కు WhatsApp చేయండి`,
+        `WhatsApp ${farm.farmerName}`,
+      )}
+      className={`flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#25d366] text-center font-extrabold text-white shadow-md ${
+        small ? "px-3 py-2.5 text-sm" : "px-3 py-3 text-base"
+      }`}
+    >
+      <WhatsAppGlyph size={small ? 17 : 20} color="#ffffff" />
+      WhatsApp
+    </a>
+  );
+}
+
+/**
  * One produce card. In map mode it lives in the snap-scrolling carousel
  * along the bottom of the screen; in the no-map fallback it stacks in a
  * plain list at full width.
@@ -850,28 +902,38 @@ function ListingCard({
       </div>
 
       <div className="mt-3 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-        <a
-          href={`tel:+91${farm.phone}`}
-          aria-label={L(
-            `${farm.farmerName} కు కాల్ చేయండి`,
-            `Call ${farm.farmerName}`,
-          )}
-          className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-3 text-center text-base font-extrabold text-white shadow-md"
-        >
-          {L("📞 కాల్ చేయి", "📞 Call")}
-        </a>
-        <a
-          href={whatsappUrl(farm.phone, lang, listing.productTe, listing.productEn)}
-          target="_blank"
-          rel="noopener"
-          aria-label={L(
-            `${farm.farmerName} కు WhatsApp చేయండి`,
-            `WhatsApp ${farm.farmerName}`,
-          )}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] shadow-md"
-        >
-          <WhatsAppGlyph size={20} color="#ffffff" />
-        </a>
+        {farm.hidePhone ? (
+          <WhatsAppMainButton
+            farm={farm}
+            productTe={listing.productTe}
+            productEn={listing.productEn}
+          />
+        ) : (
+          <>
+            <a
+              href={`tel:+91${farm.phone}`}
+              aria-label={L(
+                `${farm.farmerName} కు కాల్ చేయండి`,
+                `Call ${farm.farmerName}`,
+              )}
+              className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-3 text-center text-base font-extrabold text-white shadow-md"
+            >
+              {L("📞 కాల్ చేయి", "📞 Call")}
+            </a>
+            <a
+              href={whatsappUrl(farm.phone, lang, listing.productTe, listing.productEn)}
+              target="_blank"
+              rel="noopener"
+              aria-label={L(
+                `${farm.farmerName} కు WhatsApp చేయండి`,
+                `WhatsApp ${farm.farmerName}`,
+              )}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] shadow-md"
+            >
+              <WhatsAppGlyph size={20} color="#ffffff" />
+            </a>
+          </>
+        )}
         <ShareButton
           href={listingShareUrl(listing, lang)}
           label={L(
@@ -894,6 +956,7 @@ function ListingCard({
           </a>
         )}
       </div>
+      {farm.hidePhone && <NumberHiddenNote className="mt-2" />}
       <div
         className="mt-2.5 flex flex-wrap items-center justify-between gap-2"
         onClick={(e) => e.stopPropagation()}
@@ -1000,35 +1063,45 @@ function PlaceCard({
               ? formatDistance(distanceKm, lang)
               : locationLine(farm, lang)}
           </p>
-          <p className="mt-1 truncate text-sm font-semibold text-[var(--dim)]">
-            📞 {farm.phone}
-          </p>
+          {farm.hidePhone ? (
+            <NumberHiddenNote className="mt-1" />
+          ) : (
+            <p className="mt-1 truncate text-sm font-semibold text-[var(--dim)]">
+              📞 {farm.phone}
+            </p>
+          )}
         </div>
       </div>
 
       <div className="mt-3 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-        <a
-          href={`tel:+91${farm.phone}`}
-          aria-label={L(
-            `${farm.farmerName} కు కాల్ చేయండి`,
-            `Call ${farm.farmerName}`,
-          )}
-          className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-3 text-center text-base font-extrabold text-white shadow-md"
-        >
-          {L("📞 కాల్ చేయి", "📞 Call")}
-        </a>
-        <a
-          href={whatsappUrl(farm.phone, lang)}
-          target="_blank"
-          rel="noopener"
-          aria-label={L(
-            `${farm.farmerName} కు WhatsApp చేయండి`,
-            `WhatsApp ${farm.farmerName}`,
-          )}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] shadow-md"
-        >
-          <WhatsAppGlyph size={20} color="#ffffff" />
-        </a>
+        {farm.hidePhone ? (
+          <WhatsAppMainButton farm={farm} />
+        ) : (
+          <>
+            <a
+              href={`tel:+91${farm.phone}`}
+              aria-label={L(
+                `${farm.farmerName} కు కాల్ చేయండి`,
+                `Call ${farm.farmerName}`,
+              )}
+              className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-3 text-center text-base font-extrabold text-white shadow-md"
+            >
+              {L("📞 కాల్ చేయి", "📞 Call")}
+            </a>
+            <a
+              href={whatsappUrl(farm.phone, lang)}
+              target="_blank"
+              rel="noopener"
+              aria-label={L(
+                `${farm.farmerName} కు WhatsApp చేయండి`,
+                `WhatsApp ${farm.farmerName}`,
+              )}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] shadow-md"
+            >
+              <WhatsAppGlyph size={20} color="#ffffff" />
+            </a>
+          </>
+        )}
         <ShareButton
           href={placeShareUrl(farm, lang)}
           label={L(
@@ -2408,29 +2481,36 @@ function HomeView({
                       {L("WhatsApp లో పెట్టండి", "Post on WhatsApp")}
                     </a>
                   </div>
+                  {f.hidePhone && <NumberHiddenNote className="mt-2" />}
                   <div className="mt-2 flex items-center gap-2">
-                    <a
-                      href={`tel:+91${f.phone}`}
-                      aria-label={L(
-                        `${f.farmerName} కు కాల్ చేయండి`,
-                        `Call ${f.farmerName}`,
-                      )}
-                      className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-3 text-center text-base font-extrabold text-white shadow-md"
-                    >
-                      {L("📞 కాల్ చేయి", "📞 Call")}
-                    </a>
-                    <a
-                      href={whatsappUrl(f.phone, lang)}
-                      target="_blank"
-                      rel="noopener"
-                      aria-label={L(
-                        `${f.farmerName} కు WhatsApp చేయండి`,
-                        `WhatsApp ${f.farmerName}`,
-                      )}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] shadow-md"
-                    >
-                      <WhatsAppGlyph size={20} color="#ffffff" />
-                    </a>
+                    {f.hidePhone ? (
+                      <WhatsAppMainButton farm={f} />
+                    ) : (
+                      <>
+                        <a
+                          href={`tel:+91${f.phone}`}
+                          aria-label={L(
+                            `${f.farmerName} కు కాల్ చేయండి`,
+                            `Call ${f.farmerName}`,
+                          )}
+                          className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-3 text-center text-base font-extrabold text-white shadow-md"
+                        >
+                          {L("📞 కాల్ చేయి", "📞 Call")}
+                        </a>
+                        <a
+                          href={whatsappUrl(f.phone, lang)}
+                          target="_blank"
+                          rel="noopener"
+                          aria-label={L(
+                            `${f.farmerName} కు WhatsApp చేయండి`,
+                            `WhatsApp ${f.farmerName}`,
+                          )}
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] shadow-md"
+                        >
+                          <WhatsAppGlyph size={20} color="#ffffff" />
+                        </a>
+                      </>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -2556,17 +2636,22 @@ function HomeView({
                       )}
                     </span>
                   </div>
+                  {f.hidePhone && <NumberHiddenNote className="pb-1.5" />}
                   <div className="flex items-center gap-2 pb-2.5">
-                    <a
-                      href={`tel:+91${f.phone}`}
-                      aria-label={L(
-                        `${f.farmerName} కు కాల్ చేయండి`,
-                        `Call ${f.farmerName}`,
-                      )}
-                      className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-2.5 text-center text-sm font-extrabold text-white shadow-md"
-                    >
-                      {L("📞 కాల్ చేయి", "📞 Call")}
-                    </a>
+                    {f.hidePhone ? (
+                      <WhatsAppMainButton farm={f} small />
+                    ) : (
+                      <a
+                        href={`tel:+91${f.phone}`}
+                        aria-label={L(
+                          `${f.farmerName} కు కాల్ చేయండి`,
+                          `Call ${f.farmerName}`,
+                        )}
+                        className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-2.5 text-center text-sm font-extrabold text-white shadow-md"
+                      >
+                        {L("📞 కాల్ చేయి", "📞 Call")}
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() => showBoardOnMap(f.id, l.id)}
@@ -3205,18 +3290,20 @@ function FarmDetailView({
           <div className="px-4">
             {/* Big round action buttons, Snapchat-profile style */}
             <div className="flex items-start justify-center gap-8 py-5">
-              <a
-                href={`tel:+91${farm.phone}`}
-                aria-label={L(`${farm.farmerName} కు కాల్ చేయండి`, `Call ${farm.farmerName}`)}
-                className="flex w-20 flex-col items-center gap-1.5"
-              >
-                <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-2xl text-white shadow-[0_10px_24px_rgb(0_0_0/0.25)]">
-                  📞
-                </span>
-                <span className="text-xs font-bold text-[var(--text)]">
-                  {L("కాల్ చేయండి", "Call")}
-                </span>
-              </a>
+              {!farm.hidePhone && (
+                <a
+                  href={`tel:+91${farm.phone}`}
+                  aria-label={L(`${farm.farmerName} కు కాల్ చేయండి`, `Call ${farm.farmerName}`)}
+                  className="flex w-20 flex-col items-center gap-1.5"
+                >
+                  <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-2xl text-white shadow-[0_10px_24px_rgb(0_0_0/0.25)]">
+                    📞
+                  </span>
+                  <span className="text-xs font-bold text-[var(--text)]">
+                    {L("కాల్ చేయండి", "Call")}
+                  </span>
+                </a>
+              )}
               <a
                 href={whatsappUrl(farm.phone, lang)}
                 target="_blank"
@@ -3262,9 +3349,13 @@ function FarmDetailView({
                 </span>
               </a>
             </div>
-            <p className="-mt-1 text-center text-sm text-[var(--dim)]">
-              {L("మొబైల్ నంబర్:", "Mobile number:")} {farm.phone}
-            </p>
+            {farm.hidePhone ? (
+              <NumberHiddenNote className="-mt-1 text-center text-sm" />
+            ) : (
+              <p className="-mt-1 text-center text-sm text-[var(--dim)]">
+                {L("మొబైల్ నంబర్:", "Mobile number:")} {farm.phone}
+              </p>
+            )}
 
             <h2 className="font-display mt-6 text-xl font-extrabold text-[var(--text)]">
               {L(`ఇప్పుడు అమ్ముతున్నవి (${listings.length})`, `Selling now (${listings.length})`)}
@@ -3357,14 +3448,24 @@ function FarmDetailView({
                   </p>
                   <p className="mx-auto mt-1 max-w-sm text-sm text-[var(--dim)]">
                     {isMarketFarm(farm)
-                      ? L(
-                          "ఈ రైతు బజార్ ధరలు ఇంకా పెట్టలేదు — పైన ఉన్న నంబర్‌కు కాల్ చేసి ఈరోజు ధరలు అడగండి.",
-                          "This Rythu Bazaar hasn't posted its prices yet — call the number above to ask about today's prices.",
-                        )
-                      : L(
-                          "ఇప్పుడు ఏమీ పెట్టలేదు — రైతుకు కాల్ చేసి తర్వాత ఏమి వస్తుందో అడగండి.",
-                          "Nothing posted right now — call the farmer and ask what's coming next.",
-                        )}
+                      ? farm.hidePhone
+                        ? L(
+                            "ఈ రైతు బజార్ ధరలు ఇంకా పెట్టలేదు — WhatsApp లో ఈరోజు ధరలు అడగండి.",
+                            "This Rythu Bazaar hasn't posted its prices yet — ask about today's prices on WhatsApp.",
+                          )
+                        : L(
+                            "ఈ రైతు బజార్ ధరలు ఇంకా పెట్టలేదు — పైన ఉన్న నంబర్‌కు కాల్ చేసి ఈరోజు ధరలు అడగండి.",
+                            "This Rythu Bazaar hasn't posted its prices yet — call the number above to ask about today's prices.",
+                          )
+                      : farm.hidePhone
+                        ? L(
+                            "ఇప్పుడు ఏమీ పెట్టలేదు — రైతుకు WhatsApp చేసి తర్వాత ఏమి వస్తుందో అడగండి.",
+                            "Nothing posted right now — message the farmer on WhatsApp and ask what's coming next.",
+                          )
+                        : L(
+                            "ఇప్పుడు ఏమీ పెట్టలేదు — రైతుకు కాల్ చేసి తర్వాత ఏమి వస్తుందో అడగండి.",
+                            "Nothing posted right now — call the farmer and ask what's coming next.",
+                          )}
                   </p>
                   {isMarketFarm(farm) && (
                     <>
@@ -3587,7 +3688,7 @@ function AccountTabView({ goSell, goFarm, goAdd }: { goSell: () => void; goFarm:
           <div key={f.id} className="rounded-[1.5rem] bg-[var(--surface)] p-3 shadow-sm ring-1 ring-black/5">
             <div className="flex items-center gap-3">
               {f.farmPhotoUrl ? (<img src={f.farmPhotoUrl} alt="" className="h-14 w-14 shrink-0 rounded-full object-cover" loading="lazy" />) : (<span className="font-display flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-xl font-bold text-white">{f.farmerName.charAt(0)}</span>)}
-              <div className="min-w-0 flex-1"><p className="font-display truncate text-lg font-extrabold text-[var(--text)]">{f.farmerName}<VerifiedTick farm={f} /></p><p className="truncate text-sm font-semibold text-[var(--dim)]">📍 {locationLine(f, lang)} · {L(`${countFor(f.id)} వస్తువులు`, `${countFor(f.id)} items`)}</p><p className="text-sm text-[var(--dim)]">{f.phone}</p></div>
+              <div className="min-w-0 flex-1"><p className="font-display truncate text-lg font-extrabold text-[var(--text)]">{f.farmerName}<VerifiedTick farm={f} /></p><p className="truncate text-sm font-semibold text-[var(--dim)]">📍 {locationLine(f, lang)} · {L(`${countFor(f.id)} వస్తువులు`, `${countFor(f.id)} items`)}</p>{f.hidePhone ? <NumberHiddenNote /> : <p className="text-sm text-[var(--dim)]">{f.phone}</p>}</div>
             </div>
             <div className="mt-3 flex gap-2">
               <button type="button" onClick={() => goFarm(f.id)} aria-label={L(`${f.farmerName} పొలం చూడండి`, `View ${f.farmerName}'s farm`)} className="flex-1 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-white">{L("పొలం చూడండి", "View farm")}</button>
