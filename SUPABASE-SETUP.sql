@@ -120,6 +120,33 @@ drop policy if exists "listings insertable by anyone" on public.listings;
 create policy "listings insertable by anyone" on public.listings
   for insert with check (true);
 
+-- 3b. Visits table — the anonymous visit counter (2026-11-30).
+-- One row per site load, nothing else: no cookies, no names, no
+-- locations, no device info — the app only ever counts the rows.
+-- Anon may INSERT (record a visit) and SELECT (read the total);
+-- UPDATE/DELETE are revoked and have no policies, exactly like the
+-- farms/listings tightening above. Safe to re-run.
+create table if not exists public.visits (
+  id uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now()
+);
+
+grant select, insert on public.visits to anon, authenticated;
+revoke update, delete on public.visits from anon, authenticated;
+
+alter table public.visits enable row level security;
+
+drop policy if exists "visits readable by anyone" on public.visits;
+create policy "visits readable by anyone" on public.visits
+  for select using (true);
+
+drop policy if exists "visits insertable by anyone" on public.visits;
+create policy "visits insertable by anyone" on public.visits
+  for insert with check (true);
+
+drop policy if exists "visits updatable by anyone" on public.visits;
+drop policy if exists "visits deletable by anyone" on public.visits;
+
 -- 4. Storage bucket for farm / produce photos
 insert into storage.buckets (id, name, public)
 values ('farm-photos', 'farm-photos', true)

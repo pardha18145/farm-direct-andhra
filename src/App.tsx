@@ -5,6 +5,7 @@ import {
   listListings,
   getFarm,
   farmCoords,
+  recordVisitAndGetTotal,
   searchTerms,
   type Listing,
   type Farm,
@@ -43,6 +44,7 @@ type BottomTab = "goods" | "map" | "farmdex" | "account";
 // only stamps maxLength/min onto inputs; all data still flows through
 // the direct Supabase client in supabaseApi.ts, never through actions.
 // The GitHub Pages export replaces these spreads with plain attributes.
+
 
 /**
  * Top crop pills for the map home: SMALL, slim, tight white pills (4px
@@ -3159,6 +3161,7 @@ function HomeView({
               </div>
             </>
           )}
+
         </div>
       </div>
     </div>
@@ -3534,6 +3537,87 @@ function FarmDetailView({
   );
 }
 
+/**
+ * Invisible visit recorder — mounted once at the App root so EVERY
+ * page load counts exactly once, even if the visitor never opens
+ * the Account tab. It calls recordVisitAndGetTotal (whose module-
+ * level guard in supabaseApi.ts ensures one insert per load) and
+ * discards the total; the visible line lives only in VisitCounter
+ * at the bottom of the Account tab. Fires after a short delay,
+ * entirely off the listings/map path, and fails silently.
+ */
+function VisitRecorder() {
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      recordVisitAndGetTotal().catch(() => {
+        /* silent by design */
+      });
+      void cancelled;
+    }, 600);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, []);
+  return null;
+}
+
+/**
+ * The visit counter — deliberately just a small, quiet line at the
+ * very bottom of the Account tab (నా ఖాతా), below My farms / Sell /
+ * settings. The user first asked for "just a tooltip at the bottom"
+ * and then clarified it belongs in the Account section bottom, NOT
+ * on the home page — buyers on the home page never see it.
+ *
+ * Counting itself happens in VisitRecorder at the App root (one
+ * anonymous insert per page load into public.visits). This component
+ * only READS the total via recordVisitAndGetTotal — the module-level
+ * guard means opening the Account tab never double-counts the load;
+ * it shows: "👀 128 people visited FarmNest".
+ *
+ * It fires in an effect AFTER the main content has started loading
+ * (a short delay, entirely off the listings/map path), and while
+ * the count is loading — or if it cannot load at all (offline, or
+ * the visits table not set up yet) — it renders NOTHING: no "0"
+ * flash, no placeholder, no error.
+ */
+function VisitCounter() {
+  const { L } = useLang();
+  const [total, setTotal] = useState<number | null>(null);
+  useEffect(() => {
+    // No component-level once-guard on purpose: the insert-once
+    // protection lives in recordVisitAndGetTotal (module-level), so
+    // a remount (tab switch, StrictMode re-run) simply re-reads the
+    // total without ever counting this load twice.
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      recordVisitAndGetTotal()
+        .then((n) => {
+          if (!cancelled && n !== null) setTotal(n);
+        })
+        .catch(() => {
+          /* a failed count is silent by design */
+        });
+    }, 600);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, []);
+  if (total === null) return null;
+  return (
+    <p className="py-3 text-center text-xs font-semibold text-[var(--dim)]">
+      {L(
+        `👀 ${total} మంది ${APP_CONFIG.appName} ను సందర్శించారు`,
+        total === 1
+          ? `👀 1 person visited ${APP_CONFIG.appName}`
+          : `👀 ${total} people visited ${APP_CONFIG.appName}`,
+      )}
+    </p>
+  );
+}
+
 /* ---------- Floating bottom navigation (light pill, EN/TE) ---------- */
 
 function BasketIcon() {
@@ -3696,6 +3780,12 @@ function AccountTabView({ goSell, goFarm, goAdd }: { goSell: () => void; goFarm:
             </div>
           </div>
         ))}
+      </div>
+      {/* Very bottom of the Account tab — the quiet visit counter
+          line, below My farms and everything else. Only visible
+          when the Account tab is open; never on the home page. */}
+      <div className="mt-8 border-t border-[var(--border)] pt-2">
+        <VisitCounter />
       </div>
     </TabShell>
   );
@@ -3878,6 +3968,7 @@ export function App() {
   if (isAdminDecode) {
     return (
       <div className="min-h-screen bg-[var(--bg)]">
+        <VisitRecorder />
         <AdminDecodeView
           goHome={() => {
             try { window.location.hash = ""; } catch { /* ignore */ }
@@ -3891,6 +3982,7 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--bg)]">
+      <VisitRecorder />
       {view.kind === "home" && tab === "map" && (
         <HomeView
           goSell={goSell}

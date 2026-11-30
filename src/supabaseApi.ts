@@ -358,6 +358,9 @@ export async function listListings(args: {
   ]);
   const farmById = new Map(farmRows.map((f) => [f.id, f]));
   const terms = searchTerms(search);
+  // The exact words the buyer typed — the ONLY text ever matched
+  // against a farm's place (see the filter below).
+  const placeQ = search.trim().toLowerCase();
   const districtQ = district.trim().toLowerCase();
   const matched = listingRows.filter((l) => {
     const farm = farmById.get(l.farm_id);
@@ -367,12 +370,21 @@ export async function listListings(args: {
     if (terms.length > 0) {
       const en = l.product_en.toLowerCase();
       const te = (l.product_te ?? "").toLowerCase();
-      const place =
-        `${farm.village ?? ""} ${farm.district ?? ""}`.toLowerCase();
-      const hit = terms.some(
-        (t) => en.includes(t) || te.includes(t) || place.includes(t),
+      // Product terms — the typed word PLUS its alias expansion —
+      // match the PRODUCT name only, never the place. The old code
+      // also ran the aliases against village/district, so searching
+      // "groundnut" expanded to its alias "palli" and matched every
+      // farm in Anakapalli district (e.g. a country-chicken farm in
+      // Tummapala, Anakapalli) as if it sold groundnut.
+      const productHit = terms.some(
+        (t) => en.includes(t) || te.includes(t),
       );
-      if (!hit) return false;
+      // Place search still works, but only with the words the buyer
+      // actually typed — never an expanded product alias.
+      const place =
+        `${farm.name} ${farm.village ?? ""} ${farm.district ?? ""}`.toLowerCase();
+      const placeHit = placeQ !== "" && place.includes(placeQ);
+      if (!productHit && !placeHit) return false;
     }
     return true;
   });
@@ -401,9 +413,13 @@ export async function listListings(args: {
         return false;
       if (terms.length === 0) return true;
       if (matchedFarmIds.has(fr.id)) return true;
+      // Same rule as the listing filter: a place earns its pin from
+      // the buyer's own typed words, never from an expanded product
+      // alias ("palli" must not pin every Anakapalli farm on a
+      // groundnut search).
       const place =
         `${fr.name} ${fr.village ?? ""} ${fr.district ?? ""}`.toLowerCase();
-      return terms.some((t) => place.includes(t));
+      return placeQ !== "" && place.includes(placeQ);
     })
     .map((fr) => {
       let fo = farmOutCache.get(fr.id);
@@ -444,6 +460,48 @@ export async function getFarm(args: { farmId: string }): Promise<{
     ),
     today,
   };
+}
+
+/* ---------- Visit counter ---------- */
+
+/**
+ * Guards the ONE insert per page load: VisitRecorder at the App
+ * root and VisitCounter in the Account tab may both call
+ * recordVisitAndGetTotal, and React may re-run effects, but a
+ * single load of the site must never be counted twice. A full
+ * reload starts a new JS context, so this resets and the new
+ * load counts once more.
+ */
+let visitInsertStarted = false;
+
+/**
+ * Records this page load as one visit in public.visits (a row with
+ * only an id + created_at — no cookies, no names, no locations, no
+ * device info) and returns the new total number of visits.
+ *
+ * Returns null on ANY failure (offline, or the visits table not
+ * created yet because the setup SQL hasn't been run): the caller
+ * then shows nothing at all — no "0", no placeholder, no error.
+ * The count starts from zero the day the table goes live; past
+ * visits were never recorded and are never faked.
+ */
+export async function recordVisitAndGetTotal(): Promise<number | null> {
+  try {
+    if (!visitInsertStarted) {
+      visitInsertStarted = true;
+      const { error: insError } = await supabase
+        .from("visits")
+        .insert({});
+      if (insError) return null;
+    }
+    const { count, error } = await supabase
+      .from("visits")
+      .select("*", { count: "exact", head: true });
+    if (error || count === null) return null;
+    return count;
+  } catch {
+    return null;
+  }
 }
 
 /* ---------- Writes ---------- */
