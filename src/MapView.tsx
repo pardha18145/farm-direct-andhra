@@ -45,6 +45,8 @@ export interface MapFarmPlace extends PlaceRef {
 interface MapHandle {
   selectPlace: (index: number | null) => void;
   remove?: () => void;
+  /** The bundled map control's real teardown (unmounts its root). */
+  destroy?: () => void;
 }
 
 interface Props {
@@ -89,6 +91,12 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange, c
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
   const [failed, setFailed] = useState(false);
+  // Bumped every time the map (re)mounts. A centre/zoom change — e.g.
+  // a price-board "See on map" tap flying to a far-away market —
+  // remounts the map control, which forgets the pin selection; the
+  // select effect below depends on this nonce so the current
+  // selection is re-applied to the fresh handle after every remount.
+  const [mountNonce, setMountNonce] = useState(0);
 
   useEffect(() => {
     onUnavailableChange?.(failed);
@@ -157,9 +165,11 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange, c
       () => setFailed(true),
     ) as MapHandle | null;
     handleRef.current = handle;
+    setMountNonce((n) => n + 1);
     return () => {
       try {
         handle?.remove?.();
+        handle?.destroy?.();
       } catch {
         /* control already gone */
       }
@@ -179,7 +189,9 @@ export function FarmMap({ places, selectSignal, onSelect, onUnavailableChange, c
         /* map not mounted */
       }
     }
-  }, [selectSignal]);
+    // mountNonce: re-apply the selection after a remount (a centre /
+    // zoom change rebuilds the map control and drops its selection).
+  }, [selectSignal, mountNonce]);
 
   if (places.length === 0) {
     return (

@@ -394,10 +394,15 @@ function placeShareUrl(farm: Farm, lang: Lang): string {
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }
 
+/** The three per-listing owner requests, all handled the same way. */
+type ListingRequestKind = "stock" | "edit" | "delete";
+
 /**
- * Per-listing "Mark as sold out" / "Mark back in stock" request link. This does NOT
- * change the listing — there is deliberately no in-app availability
- * toggle (a competitor could flip anyone's listing). It only opens
+ * Per-listing owner-request links: "Mark as sold out" / "Mark back in
+ * stock", "Edit" and "Delete". NONE of them changes the listing —
+ * there is deliberately no in-app availability toggle, edit or delete
+ * (with no login, a competitor could flip, edit or remove anyone's
+ * listing — the bug fixed on 2026-11-29). Each button only opens
  * WhatsApp to the admin receiving number (APP_CONFIG.whatsappPostingNumber)
  * with a pre-filled message naming this exact listing (crop, farm,
  * price) PLUS ONE code only, labelled "ID:": the farm's phone + this
@@ -407,13 +412,18 @@ function placeShareUrl(farm: Farm, lang: Lang): string {
  * in the message — there is no separate plain "Listing ID" line — and
  * the admin unscrambles it in the hidden decoder (#/admin/decode) to
  * recover BOTH the farm phone and the listing ID — the phone is
- * compared with the WhatsApp sender's number before updating Supabase
- * by hand.
+ * compared with the WhatsApp sender's number before the admin applies
+ * the sold-out / edit / delete change in Supabase by hand. All three
+ * requests use the exact same single "ID:" code, so the decoder needs
+ * no changes for Edit/Delete. For Edit, the farmer types the new
+ * price/details in WhatsApp after the pre-filled message (the message
+ * ends with a "New price / details:" prompt line for that).
  */
-function stockRequestMessage(
+function listingRequestMessage(
   listing: Listing,
   lang: Lang,
   ownerCode: string,
+  kind: ListingRequestKind,
 ): string {
   const farm = listing.farm;
   const crop = productName(listing, lang);
@@ -423,43 +433,62 @@ function stockRequestMessage(
   // (2026-11-29): the scrambled code IS the listing's ID — it carries
   // the listing ID inside it, so it is labelled simply "ID:".
   const codeLine = ownerCode ? `\nID: ${ownerCode}` : "";
+  const details =
+    lang === "en"
+      ? `Crop: ${crop}\nFarm: ${farm.farmerName}\nPrice: ${price}${codeLine}`
+      : `పంట: ${crop}\nపొలం: ${farm.farmerName}\nధర: ${price}${codeLine}`;
+  if (kind === "edit")
+    return lang === "en"
+      ? `Edit — please edit this item\n${details}\nNew price / details:`
+      : `సవరించండి — దయచేసి ఈ వస్తువును సవరించండి\n${details}\nకొత్త ధర / వివరాలు:`;
+  if (kind === "delete")
+    return lang === "en"
+      ? `Delete — please remove this item\n${details}`
+      : `తొలగించండి — దయచేసి ఈ వస్తువును తొలగించండి\n${details}`;
   return listing.soldOut
     ? lang === "en"
-      ? `Back in stock — please mark this item available again\nCrop: ${crop}\nFarm: ${farm.farmerName}\nPrice: ${price}${codeLine}`
-      : `మళ్ళీ స్టాక్ వచ్చింది — దయచేసి ఈ వస్తువును మళ్ళీ అందుబాటులో ఉన్నట్లు గుర్తించండి\nపంట: ${crop}\nపొలం: ${farm.farmerName}\nధర: ${price}${codeLine}`
+      ? `Back in stock — please mark this item available again\n${details}`
+      : `మళ్ళీ స్టాక్ వచ్చింది — దయచేసి ఈ వస్తువును మళ్ళీ అందుబాటులో ఉన్నట్లు గుర్తించండి\n${details}`
     : lang === "en"
-      ? `Sold out — please mark this item sold out\nCrop: ${crop}\nFarm: ${farm.farmerName}\nPrice: ${price}${codeLine}`
-      : `అయిపోయింది — దయచేసి ఈ వస్తువును అయిపోయినట్లు గుర్తించండి\nపంట: ${crop}\nపొలం: ${farm.farmerName}\nధర: ${price}${codeLine}`;
+      ? `Sold out — please mark this item sold out\n${details}`
+      : `అయిపోయింది — దయచేసి ఈ వస్తువును అయిపోయినట్లు గుర్తించండి\n${details}`;
 }
 
-/** Synchronous wa.me link for a stock request — no async step, ever. */
-function stockRequestUrl(
+/** Synchronous wa.me link for a listing request — no async step, ever. */
+function listingRequestUrl(
   listing: Listing,
   lang: Lang,
   ownerCode: string,
+  kind: ListingRequestKind,
 ): string {
   const number = APP_CONFIG.whatsappPostingNumber.replace(/\D/g, "");
-  const text = encodeURIComponent(stockRequestMessage(listing, lang, ownerCode));
+  const text = encodeURIComponent(
+    listingRequestMessage(listing, lang, ownerCode, kind),
+  );
   return number
     ? `https://wa.me/${number}?text=${text}`
     : `https://wa.me/?text=${text}`;
 }
 
 /**
- * Action pill on each listing card — deliberately worded as an ACTION
- * ("Mark as sold out" / "Mark back in stock"), never as a status, so it
- * can't be confused with the green/red availability badge near the
- * price (the one status shown on the card). It is a plain WhatsApp link
- * to the admin (see stockRequestUrl) — tapping it changes nothing in
- * the app or in Supabase.
+ * Action pills on each listing card — deliberately worded as ACTIONS
+ * ("Mark as sold out" / "Mark back in stock", "✏️ Edit", "🗑️ Delete"),
+ * never as statuses, so they can't be confused with the green/red
+ * availability badge near the price (the one status shown on the
+ * card). All three are plain WhatsApp links to the admin (see
+ * listingRequestUrl) — tapping one changes nothing in the app or in
+ * Supabase; the admin verifies the sender against the farm's phone
+ * (decoded from the message's single "ID:" code) and applies the
+ * change by hand. Same neutral white outlined pill style for all
+ * three; the row wraps cleanly when the card is narrow.
  */
-function StockRequestButton({ listing }: { listing: Listing }) {
+function ListingRequestActions({ listing }: { listing: Listing }) {
   const { lang, L } = useLang();
   const soldOut = listing.soldOut;
-  // The href is COMPLETE the moment the card renders. The Owner code
+  // Every href is COMPLETE the moment the card renders. The Owner code
   // is a synchronous XOR scramble (ownerCrypto.ts) — plain JavaScript,
   // no WebCrypto, no async — so it is computed right here during
-  // render and baked into the anchor href before anyone taps. Tapping
+  // render and baked into each anchor href before anyone taps. Tapping
   // is a plain anchor navigation, so WhatsApp always opens: there is
   // no async step between the tap and the navigation that could
   // swallow it. (The earlier version was a <button> that awaited RSA
@@ -467,7 +496,7 @@ function StockRequestButton({ listing }: { listing: Listing }) {
   // user-activation had expired, so the browser silently blocked the
   // popup and NOTHING happened; on the plain-http live site
   // crypto.subtle doesn't even exist.) If the scramble somehow fails,
-  // the href falls back to the plain message with no code line —
+  // the hrefs fall back to the plain messages with no code line —
   // never a dead tap.
   let ownerCode = "";
   try {
@@ -475,11 +504,25 @@ function StockRequestButton({ listing }: { listing: Listing }) {
   } catch {
     ownerCode = "";
   }
-  const href = stockRequestUrl(listing, lang, ownerCode);
-  const [showFallback, setShowFallback] = useState(false);
+  // The "Didn't open?" fallback is shared by all three pills: it opens
+  // one copyable-message panel with a small switcher for which request
+  // (sold out / back in stock, edit, delete) the message is for.
+  const [fallbackKind, setFallbackKind] =
+    useState<ListingRequestKind | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const plainMessage = stockRequestMessage(listing, lang, ownerCode);
+  const pillClass =
+    "inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-sm font-bold text-[var(--leaf)] shadow-sm ring-1 ring-[var(--leaf)]/40";
+  const stockLabel = soldOut
+    ? L("మళ్ళీ అందుబాటులో ఉందని చెప్పండి", "Mark back in stock")
+    : L("అయిపోయిందని చెప్పండి", "Mark as sold out");
+  const editLabel = L("✏️ సవరించండి", "✏️ Edit");
+  const deleteLabel = L("🗑️ తొలగించండి", "🗑️ Delete");
+  const labelFor = (kind: ListingRequestKind) =>
+    kind === "edit" ? editLabel : kind === "delete" ? deleteLabel : stockLabel;
+
+  const shownKind = fallbackKind ?? "stock";
+  const plainMessage = listingRequestMessage(listing, lang, ownerCode, shownKind);
   const copyMessage = async () => {
     try {
       await navigator.clipboard.writeText(plainMessage);
@@ -491,9 +534,9 @@ function StockRequestButton({ listing }: { listing: Listing }) {
   };
 
   return (
-    <>
+    <div className="flex flex-wrap items-center gap-2">
       <a
-        href={href}
+        href={listingRequestUrl(listing, lang, ownerCode, "stock")}
         target="_blank"
         rel="noopener"
         onClick={(e) => e.stopPropagation()}
@@ -508,20 +551,45 @@ function StockRequestButton({ listing }: { listing: Listing }) {
                 `Ask on WhatsApp to mark ${listing.productEn} as sold out`,
               )
         }
-        className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-sm font-bold text-[var(--leaf)] shadow-sm ring-1 ring-[var(--leaf)]/40"
+        className={pillClass}
       >
         <WhatsAppGlyph size={14} color="#25d366" />
-        {soldOut
-          ? L("మళ్ళీ అందుబాటులో ఉందని చెప్పండి", "Mark back in stock")
-          : L("అయిపోయిందని చెప్పండి", "Mark as sold out")}
+        {stockLabel}
+      </a>
+      <a
+        href={listingRequestUrl(listing, lang, ownerCode, "edit")}
+        target="_blank"
+        rel="noopener"
+        onClick={(e) => e.stopPropagation()}
+        aria-label={L(
+          `${productName(listing, lang)} ను సవరించమని WhatsApp లో అడగండి`,
+          `Ask on WhatsApp to edit ${listing.productEn}`,
+        )}
+        className={pillClass}
+      >
+        {editLabel}
+      </a>
+      <a
+        href={listingRequestUrl(listing, lang, ownerCode, "delete")}
+        target="_blank"
+        rel="noopener"
+        onClick={(e) => e.stopPropagation()}
+        aria-label={L(
+          `${productName(listing, lang)} ను తొలగించమని WhatsApp లో అడగండి`,
+          `Ask on WhatsApp to delete ${listing.productEn}`,
+        )}
+        className={pillClass}
+      >
+        {deleteLabel}
       </a>
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          setShowFallback((v) => !v);
+          setFallbackKind((v) => (v === null ? "stock" : null));
+          setCopied(false);
         }}
-        aria-expanded={showFallback}
+        aria-expanded={fallbackKind !== null}
         aria-label={L(
           "WhatsApp తెరుచుకోకపోతే సందేశం కాపీ చేయండి",
           "WhatsApp didn't open? Copy the message instead",
@@ -530,7 +598,7 @@ function StockRequestButton({ listing }: { listing: Listing }) {
       >
         {L("తెరుచుకోలేదా?", "Didn't open?")}
       </button>
-      {showFallback && (
+      {fallbackKind !== null && (
         <div
           className="w-full rounded-xl bg-[var(--surface-alt)] p-3"
           onClick={(e) => e.stopPropagation()}
@@ -541,10 +609,32 @@ function StockRequestButton({ listing }: { listing: Listing }) {
               "If WhatsApp didn't open, copy this message and send it yourself:",
             )}
           </p>
+          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={L("ఏ అభ్యర్థన?", "Which request?")}>
+            {(["stock", "edit", "delete"] as ListingRequestKind[]).map(
+              (kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => {
+                    setFallbackKind(kind);
+                    setCopied(false);
+                  }}
+                  aria-pressed={shownKind === kind}
+                  className={
+                    shownKind === kind
+                      ? "rounded-full bg-[var(--leaf)] px-3 py-1 text-xs font-bold text-white"
+                      : "rounded-full bg-white px-3 py-1 text-xs font-bold text-[var(--leaf)] ring-1 ring-[var(--leaf)]/40"
+                  }
+                >
+                  {labelFor(kind)}
+                </button>
+              ),
+            )}
+          </div>
           <textarea
             readOnly
             value={plainMessage}
-            rows={5}
+            rows={6}
             aria-label={L("WhatsApp సందేశం", "WhatsApp message")}
             className="mt-2 w-full rounded-lg bg-white p-2 text-xs text-[var(--text)] ring-1 ring-[var(--border)]"
           />
@@ -559,7 +649,7 @@ function StockRequestButton({ listing }: { listing: Listing }) {
           </button>
         </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -807,9 +897,10 @@ function ListingCard({
         className="mt-2.5 flex flex-wrap items-center justify-between gap-2"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Per-crop stock request — a WhatsApp link to the admin only;
-            it never changes the listing in the app (see stockRequestUrl). */}
-        <StockRequestButton listing={listing} />
+        {/* Per-crop owner requests (sold out / back in stock, edit,
+            delete) — WhatsApp links to the admin only; they never
+            change the listing in the app (see listingRequestUrl). */}
+        <ListingRequestActions listing={listing} />
         <button
           type="button"
           onClick={(e) => {
@@ -1103,6 +1194,18 @@ function HomeView({
   const [userView, setUserView] = useState<{ lat: number; lng: number } | null>(
     null,
   );
+  // "See on map" override: set only by a price-board tap (a price row,
+  // a market's "See on map" button, or a no-prices market chip). It
+  // centres the map on that one market at street level. This state has
+  // to exist because the map control's selectPlace only highlights a
+  // pin — it never moves the camera — so a board tap that merely
+  // selected the pin appeared to do nothing, and for a market outside
+  // the default framing (Patamata, in Vijayawada) not even the
+  // highlight was on screen. Cleared when a real search reframes the
+  // map (see the search effect below); locate-me still wins over it.
+  const [focusView, setFocusView] = useState<{ lat: number; lng: number } | null>(
+    null,
+  );
   // Locate-me feedback: locBusy drives the button spinner + the
   // "Finding your location…" pill on the map; locError is a REASON code
   // (rendered through L() so it follows the EN/TE toggle) — a failed tap
@@ -1274,6 +1377,10 @@ function HomeView({
    */
   const mapView = useMemo(() => {
     if (userView) return { center: userView, zoom: 15 };
+    // A price-board "See on map" tap centres on that market alone —
+    // the only framing in which a far-away market (Patamata) is
+    // actually on screen after the tap.
+    if (focusView) return { center: focusView, zoom: 15 };
     const firstFarm = farms[0];
     if (!firstFarm)
       return { center: { lat: 17.6868, lng: 83.2185 }, zoom: 11 };
@@ -1325,13 +1432,18 @@ function HomeView({
       Math.max(5, Math.floor(Math.log2(340 / spread))),
     );
     return { center, zoom };
-  }, [farms, listings, userView]);
+  }, [farms, listings, userView, focusView]);
 
   // A new search reframes on the matching farms — drop any locate-me
-  // override so the filtered pins are what the user sees.
+  // override so the filtered pins are what the user sees. The board's
+  // focus view yields to a real search too, but NOT to the search
+  // being cleared: showBoardOnMap clears an active search itself
+  // before focusing, and that clear must not cancel the focus it
+  // just set.
   useEffect(() => {
     setUserView(null);
     setLocError(null);
+    if (search) setFocusView(null);
   }, [search]);
 
   const places: MapFarmPlace[] = useMemo(() => {
@@ -1486,11 +1598,28 @@ function HomeView({
   }, [focusFarmId, farms]);
 
   // Price board → map: tapping a price row (or "See on map") closes
-  // the sheet and selects that market's pin. If a crop search is
-  // filtering the map, it is cleared first and the selection lands as
-  // soon as the market appears in the unfiltered pin set.
+  // the sheet, CENTRES the map on that market (focusView — the camera
+  // move selectPlace cannot do) and selects its pin. If a crop search
+  // is filtering the map, it is cleared first and the selection lands
+  // as soon as the market appears in the unfiltered pin set.
   const showBoardOnMap = (farmId: string) => {
     if (search) onSearchTextChange("");
+    // A board tap always wins the camera: drop any locate-me
+    // override, which mapView otherwise ranks above focusView —
+    // after a locate tap the board button would again have appeared
+    // to do nothing, the camera staying on the device location.
+    setUserView(null);
+    setLocError(null);
+    // The market's own coordinates, from the pin set when it is
+    // already there, else from the board's unfiltered farm list (a
+    // search may be filtering it off the map right now). A market
+    // with no real coordinates gets no camera move — never a
+    // fallback point.
+    const target =
+      farms.find((f) => f.id === farmId) ??
+      (boardQuery.data?.farms ?? []).find((f) => f.id === farmId);
+    const coords = target ? farmCoords(target) : null;
+    if (coords) setFocusView(coords);
     setBoardFocusId(farmId);
     setSheetLevel("closed");
   };
@@ -2484,12 +2613,17 @@ function FarmDetailView({
   // sale" toggle buttons and a "Remove" (delete) button under every
   // listing — with no login, ANY visitor (including a competitor)
   // could mark another farmer's crop sold out, put it back on sale, or
-  // delete it. All of those controls are gone. A listing's availability
-  // now changes only two ways: it is "available today" for the day it
-  // was posted/confirmed, or the farm's owner asks on WhatsApp and the
-  // pilot admin updates it directly in Supabase. Supabase RLS was
-  // tightened the same way (see SUPABASE-SETUP.sql): the public app can
-  // read + post new rows, never update or delete existing ones.
+  // delete it. All of those DIRECT controls are gone. What every
+  // listing carries instead is the WhatsApp-request pills (sold out /
+  // back in stock, edit, delete — ListingRequestActions): they only
+  // open a pre-filled WhatsApp message to the admin, who verifies the
+  // sender against the farm's phone and applies the change directly
+  // in Supabase. A listing's availability now changes only two ways:
+  // it is "available today" for the day it was posted/confirmed, or
+  // the farm's owner asks on WhatsApp and the pilot admin updates it.
+  // Supabase RLS was tightened the same way (see SUPABASE-SETUP.sql):
+  // the public app can read + post new rows, never update or delete
+  // existing ones.
   const { lang, L } = useLang();
   const query = useQuery({
     queryKey: ["farm", farmId],
@@ -2710,13 +2844,14 @@ function FarmDetailView({
                   </div>
 
                   <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--border)] pt-3">
-                    {/* Actions on a listing here: Share, plus a per-crop
-                        "Mark as sold out" / "Mark back in stock" action
-                        pill that ONLY opens WhatsApp to the admin
-                        (stockRequestUrl) — there is still no in-app
-                        sold-out / back-on-sale toggle and no remove
-                        button, so no visitor can change another farmer's
-                        listing (see FarmDetailView). */}
+                    {/* Actions on a listing here: Share, plus the
+                        per-crop owner-request pills — "Mark as sold
+                        out" / "Mark back in stock", "✏️ Edit" and
+                        "🗑️ Delete" — that ONLY open WhatsApp to the
+                        admin (listingRequestUrl). There is still no
+                        in-app sold-out toggle, edit or delete, so no
+                        visitor can change another farmer's listing
+                        (see FarmDetailView). */}
                     <a
                       href={listingShareUrl(listing, lang)}
                       target="_blank"
@@ -2729,7 +2864,7 @@ function FarmDetailView({
                     >
                       {L("↗️ పంచుకోండి", "↗️ Share")}
                     </a>
-                    <StockRequestButton listing={listing} />
+                    <ListingRequestActions listing={listing} />
                   </div>
                 </div>
               ))}
