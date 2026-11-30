@@ -72,6 +72,16 @@
   }
 }
 
+/* The search bar has exactly ONE clear control — the app's own ✕
+   button, shown only while text is present. A native input[type=search]
+   cancel button must never render beside it (that pairing was the
+   "two X's" bug), so suppress the native affordance globally. */
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 /* Phone tap targets: at least 32px tall. Telugu glyphs come from Noto Sans Telugu. */
 @layer base {
   body {

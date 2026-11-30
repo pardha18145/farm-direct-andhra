@@ -5,6 +5,7 @@ import {
   listListings,
   getFarm,
   farmCoords,
+  searchTerms,
   type Listing,
   type Farm,
   type ListingsResponse,
@@ -1142,6 +1143,15 @@ function writeHomeCache(search: string, data: ListingsResponse): void {
   }
 }
 
+/**
+ * Session memory for the sheet's expanded Rythu Bazaar row: the id of
+ * the one market whose prices are expanded inline in its row, or null
+ * when every row is collapsed (the default). Module-level on purpose:
+ * HomeView unmounts on every tab switch, and the user's expand choice
+ * must survive that (and sheet close/reopen) for the whole session.
+ */
+let expandedBazaarMemory: string | null = null;
+
 function HomeView({
   goSell,
   goFarm,
@@ -1182,6 +1192,7 @@ function HomeView({
   // drag down, or a tap on the header) closes it — no middle stage.
   const [sheetLevel, setSheetLevel] = useState<"open" | "closed">("closed");
   const sheetExpanded = sheetLevel === "open";
+  const bazaarRef = useRef<HTMLDivElement | null>(null);
   const setSheetExpanded = (v: boolean | ((prev: boolean) => boolean)) => {
     setSheetLevel((prev) => {
       const prevExpanded = prev === "open";
@@ -1194,11 +1205,11 @@ function HomeView({
   const [userView, setUserView] = useState<{ lat: number; lng: number } | null>(
     null,
   );
-  // "See on map" override: set only by a price-board tap (a price row,
-  // a market's "See on map" button, or a no-prices market chip). It
+  // "See on map" override: set only by a bazaar-row tap (a price row
+  // inside an expanded market, or its "See on map" button). It
   // centres the map on that one market at street level. This state has
   // to exist because the map control's selectPlace only highlights a
-  // pin — it never moves the camera — so a board tap that merely
+  // pin — it never moves the camera — so a row tap that merely
   // selected the pin appeared to do nothing, and for a market outside
   // the default framing (Patamata, in Vijayawada) not even the
   // highlight was on screen. Cleared when a real search reframes the
@@ -1236,33 +1247,44 @@ function HomeView({
     if (query.data && query.isSuccess) writeHomeCache(search, query.data);
   }, [query.data, query.isSuccess, search]);
 
-  // Daily price board data: the UNFILTERED listing set (same
-  // listListings source the farm cards read — never a second copy of
-  // the prices). The board is driven by the Rythu Bazaar listings, so
-  // it shows on launch day even when no individual farmer has posted,
-  // and it stays whole while a crop search filters the cards below it.
-  // When the search is empty this is the very same query key as the
-  // main query above, so React Query serves both from one fetch.
+  // Bazaar price data: the UNFILTERED listing set (same listListings
+  // source the farm cards read — never a second copy of the prices).
+  // The Rythu Bazaar rows in the sheet expand to show these listings
+  // inline, so the prices stay whole even when no individual farmer
+  // has posted, and they stay whole while a crop search filters the
+  // cards above them. When the search is empty this is the very same
+  // query key as the main query above, so React Query serves both
+  // from one fetch.
   const boardQuery = useQuery({
     queryKey: ["listings", { search: "" }],
     queryFn: () => listListings({ search: "", limit: 100 }),
     initialData: () => readHomeCache(""),
     initialDataUpdatedAt: 0,
   });
-  // Which price-board market groups are expanded past their first 4
-  // rows — tracked per market now that the board groups prices by
-  // market instead of showing only one.
-  const [boardExpandedFarms, setBoardExpandedFarms] = useState<
-    ReadonlySet<string>
-  >(new Set());
-  const toggleBoardFarm = (farmId: string) =>
-    setBoardExpandedFarms((prev) => {
+  // Which Rythu Bazaar row is expanded to show its prices inline —
+  // an accordion: at most one market open at a time, expanding one
+  // collapses the previous. Remembered for the session via
+  // expandedBazaarMemory so a tab switch doesn't reset it.
+  const [expandedBazaarId, setExpandedBazaarIdState] = useState<
+    string | null
+  >(() => expandedBazaarMemory);
+  const setExpandedBazaar = (id: string | null) => {
+    expandedBazaarMemory = id;
+    setExpandedBazaarIdState(id);
+  };
+  // Which expanded markets show their FULL price list (past the
+  // first 4 rows) — tracked per market.
+  const [bazaarShowAll, setBazaarShowAll] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const toggleBazaarShowAll = (farmId: string) =>
+    setBazaarShowAll((prev) => {
       const next = new Set(prev);
       if (next.has(farmId)) next.delete(farmId);
       else next.add(farmId);
       return next;
     });
-  // A price-board tap that must first clear an active search: the
+  // A bazaar-row tap that must first clear an active search: the
   // tapped market is selected on the map as soon as it appears in
   // the (unfiltered) pin set — see the effect beside focusFarmId.
   const [boardFocusId, setBoardFocusId] = useState<string | null>(null);
@@ -1315,14 +1337,15 @@ function HomeView({
   };
 
   /**
-   * The price board's markets WITH prices: EVERY Rythu Bazaar that has
-   * listings in the unfiltered data, grouped by market and ordered
-   * most-prices-first (MVP's 10 items ahead of Patamata's 1). Prices
-   * are read straight off those listing rows — the board and the farm
-   * cards below it can never disagree, because they are the same rows.
-   * Each group carries its OWN price-list date (see marketPriceDate):
-   * MVP's list is dated 28 Nov 2026, Patamata's 24 Nov 2026 — never
-   * one global date stamped on both.
+   * The markets WITH prices, for the bazaar rows' inline price lists:
+   * EVERY Rythu Bazaar that has listings in the unfiltered data,
+   * grouped by market and ordered most-prices-first (MVP's 10 items
+   * ahead of Patamata's 2). Prices are read straight off those
+   * listing rows — a row's prices and the farm cards can never
+   * disagree, because they are the same rows. Each market carries
+   * its OWN price-list date (see marketPriceDate): MVP's list is
+   * dated 28 Nov 2026, Patamata's 24 Nov 2026 — never one global
+   * date stamped on both, never one market's prices on another.
    */
   const boardMarkets = useMemo(() => {
     const all = boardQuery.data?.listings ?? [];
@@ -1338,19 +1361,7 @@ function HomeView({
     );
   }, [boardQuery.data]);
 
-  /**
-   * The markets with NO prices yet — named once under the board so a
-   * buyer can tell at a glance where data exists and where it does
-   * not. They are never shown as if they had prices.
-   */
-  const emptyMarkets = useMemo(() => {
-    const withData = new Set(boardMarkets.map((m) => m.farm.id));
-    return (boardQuery.data?.farms ?? []).filter(
-      (f) => isMarketFarm(f) && !withData.has(f.id),
-    );
-  }, [boardQuery.data, boardMarkets]);
-
-  /** One board group's date label: its recorded price-list date, else
+  /** One market's date label: its recorded price-list date, else
    *  the day its newest price was posted (never another market's date). */
   const boardDateFor = (m: { farm: Farm; items: Listing[] }): string | null => {
     const known = marketPriceDate(m.farm, lang);
@@ -1359,6 +1370,62 @@ function HomeView({
     for (const l of m.items) if (l.createdAt > newest) newest = l.createdAt;
     return newest ? dayLabel(newest) : null;
   };
+
+  /**
+   * PRICE COMPARISON for the searched crop (user-approved): while a
+   * crop search is active — typed in EN / TE / transliteration, or a
+   * crop pill tapped — the sheet stops being two sections and becomes
+   * one comparison: every place selling that crop, markets AND
+   * individual farmers together, cheapest first.
+   *
+   * Built from the SAME filtered listings the cards/pins already show
+   * (no second copy of the prices), narrowed to listings whose
+   * PRODUCT matches the search terms — the search also matches place
+   * names, and a place search must not turn the sheet into a
+   * "comparison" of everything that one place sells. Sold-out rows
+   * are out (that place is not selling the crop right now). Rows are
+   * grouped by product + unit and only ever compared INSIDE a group:
+   * a per-kg price is never compared with a per-piece price. One row
+   * per place — a farm listing the same crop twice compares at its
+   * cheapest offer. Null when no crop is selected, and the sheet
+   * falls back to the farmers + bazaars sections.
+   */
+  const comparison = useMemo(() => {
+    if (!search) return null;
+    const terms = searchTerms(search);
+    if (terms.length === 0) return null;
+    const cropListings = listings.filter((l) => {
+      if (l.soldOut) return false;
+      const en = l.productEn.toLowerCase();
+      const te = (l.productTe ?? "").toLowerCase();
+      return terms.some((t) => en.includes(t) || te.includes(t));
+    });
+    if (cropListings.length === 0) return null;
+    const groups = new Map<
+      string,
+      { rep: Listing; unit: Unit; rows: Listing[] }
+    >();
+    for (const l of cropListings) {
+      const key = `${l.productEn.trim().toLowerCase()}|${l.unit}`;
+      const g = groups.get(key);
+      if (g) g.rows.push(l);
+      else groups.set(key, { rep: l, unit: l.unit as Unit, rows: [l] });
+    }
+    return [...groups.values()]
+      .map((g) => {
+        const byFarm = new Map<string, Listing>();
+        for (const l of g.rows) {
+          const prev = byFarm.get(l.farm.id);
+          if (!prev || l.priceInr < prev.priceInr)
+            byFarm.set(l.farm.id, l);
+        }
+        const rows = [...byFarm.values()].sort(
+          (a, b) => a.priceInr - b.priceInr,
+        );
+        return { rep: g.rep, unit: g.unit, rows, cheapest: rows[0]?.priceInr ?? 0 };
+      })
+      .sort((a, b) => b.rows.length - a.rows.length);
+  }, [search, listings]);
 
   /**
    * Default map framing. The map must open ON the places themselves —
@@ -1377,7 +1444,7 @@ function HomeView({
    */
   const mapView = useMemo(() => {
     if (userView) return { center: userView, zoom: 15 };
-    // A price-board "See on map" tap centres on that market alone —
+    // A bazaar-row "See on map" tap centres on that market alone —
     // the only framing in which a far-away market (Patamata) is
     // actually on screen after the tap.
     if (focusView) return { center: focusView, zoom: 15 };
@@ -1435,7 +1502,7 @@ function HomeView({
   }, [farms, listings, userView, focusView]);
 
   // A new search reframes on the matching farms — drop any locate-me
-  // override so the filtered pins are what the user sees. The board's
+  // override so the filtered pins are what the user sees. The bazaar
   // focus view yields to a real search too, but NOT to the search
   // being cleared: showBoardOnMap clears an active search itself
   // before focusing, and that clear must not cancel the focus it
@@ -1553,15 +1620,37 @@ function HomeView({
     (places.length > 0 || query.isPending || (query.isError && !query.data));
 
   const scrollToFarm = (farmId: string) => {
-    const el = listRef.current?.querySelector(
-      `[data-farm-card="${farmId}"]`,
-    );
+    // A place's card lives in the farmers carousel — or, for a Rythu
+    // Bazaar, in the bazaars section's rows. Look in both.
+    const el =
+      listRef.current?.querySelector(`[data-farm-card="${farmId}"]`) ??
+      bazaarRef.current?.querySelector(`[data-farm-card="${farmId}"]`);
     el?.scrollIntoView({
       block: stage ? "nearest" : "center",
       inline: "center",
       behavior: "smooth",
     });
   };
+
+  // When the selection lands on a Rythu Bazaar (a pin tap, a list
+  // handoff), expand that market's own row so its prices are on
+  // screen, then scroll to the row once it has rendered. Guarded per
+  // selection: if the user then collapses the row by hand while that
+  // market stays selected, it stays collapsed.
+  const autoExpandedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedFarmId) return;
+    if (autoExpandedFor.current === selectedFarmId) return;
+    const farm = farms.find((f) => f.id === selectedFarmId);
+    if (!farm || !isMarketFarm(farm)) return;
+    autoExpandedFor.current = selectedFarmId;
+    if (expandedBazaarMemory === selectedFarmId) return;
+    setExpandedBazaar(selectedFarmId);
+    const t = setTimeout(() => scrollToFarm(selectedFarmId), 80);
+    return () => clearTimeout(t);
+    // scrollToFarm/setExpandedBazaar are stable enough for this handoff.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedFarmId, farms]);
 
   const handleMapSelect = (index: number | null) => {
     if (index === null) {
@@ -1597,21 +1686,21 @@ function HomeView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusFarmId, farms]);
 
-  // Price board → map: tapping a price row (or "See on map") closes
+  // Bazaar row → map: tapping a price row (or "See on map") closes
   // the sheet, CENTRES the map on that market (focusView — the camera
   // move selectPlace cannot do) and selects its pin. If a crop search
   // is filtering the map, it is cleared first and the selection lands
   // as soon as the market appears in the unfiltered pin set.
   const showBoardOnMap = (farmId: string) => {
     if (search) onSearchTextChange("");
-    // A board tap always wins the camera: drop any locate-me
+    // A bazaar-row tap always wins the camera: drop any locate-me
     // override, which mapView otherwise ranks above focusView —
-    // after a locate tap the board button would again have appeared
+    // after a locate tap the button would again have appeared
     // to do nothing, the camera staying on the device location.
     setUserView(null);
     setLocError(null);
     // The market's own coordinates, from the pin set when it is
-    // already there, else from the board's unfiltered farm list (a
+    // already there, else from the unfiltered farm list (a
     // search may be filtering it off the map right now). A market
     // with no real coordinates gets no camera move — never a
     // fallback point.
@@ -1852,7 +1941,9 @@ function HomeView({
         <input
           {...FIELDS.listListings.search}
           id="produce-search"
-          type="search"
+          type="text"
+          inputMode="search"
+          enterKeyHint="search"
           placeholder={L("ఇక్కడ వెతకండి…", "Search here…")}
           value={searchText}
           onChange={(e) => onSearchTextChange(e.target.value)}
@@ -1945,6 +2036,433 @@ function HomeView({
       onOpenFarm={goFarm}
       className={className}
     />
+  );
+
+  /**
+   * The sheet's two sections (user-approved split, price board now
+   * MERGED into the bazaars): INDIVIDUAL FARMERS on top, with the
+   * full listing cards they have today; RYTHU BAZAARS below as
+   * compact rows under a plain section title — there is no separate
+   * price board any more. Each bazaar row is its OWN collapsible
+   * (accordion: one market open at a time, choice remembered for the
+   * session via expandedBazaarMemory): expanded, it shows that
+   * market's actual prices inline — first 4, "See all prices (N) →"
+   * for the rest — with the market's own price date and a "See on
+   * map" button; a market with no prices expands to the "be the
+   * first to post" strip plus Call/WhatsApp. A row's badge, date and
+   * prices all come from the same unfiltered bazaar listings data,
+   * so a market can never wear another market's prices or date.
+   */
+  const individualFarms = farms.filter((f) => !isMarketFarm(f));
+  const marketFarms = farms.filter(isMarketFarm);
+  const boardByFarm = new Map(boardMarkets.map((m) => [m.farm.id, m]));
+  const bazaarsWithPrices = marketFarms.filter((f) =>
+    boardByFarm.has(f.id),
+  ).length;
+  const bazaarsWithoutPrices = marketFarms.length - bazaarsWithPrices;
+
+  const farmersSection = individualFarms.length > 0 && (
+    <section aria-label={L("వ్యక్తిగత రైతులు", "Individual farmers")}>
+      <h3 className="font-display px-1 pt-3 text-[16px] font-extrabold leading-tight text-[var(--text)]">
+        👨‍🌾 {L("వ్యక్తిగత రైతులు", "Individual farmers")}
+        <span className="ml-2 text-sm font-semibold text-[var(--dim)]">
+          {individualFarms.length}
+        </span>
+      </h3>
+      <div
+        ref={listRef}
+        className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-[7vw] pb-1 pt-2.5 sm:px-[10vw]"
+        aria-label={L("రైతుల జాబితా", "Farmer list")}
+      >
+        {/* One card group per farmer, in pin order: a farmer with
+            listings shows their listing cards; one without shows
+            their own PlaceCard. */}
+        {individualFarms.map((f) => {
+          const fl = sortedListings.filter((l) => l.farm.id === f.id);
+          if (fl.length === 0)
+            return placeCardFor(
+              f,
+              "w-[84vw] max-w-[350px] shrink-0 snap-center",
+            );
+          return fl.map((listing) =>
+            cardFor(listing, "w-[84vw] max-w-[350px] shrink-0 snap-center"),
+          );
+        })}
+        <div aria-hidden className="w-14 shrink-0" />
+      </div>
+    </section>
+  );
+
+  const bazaarsSection = marketFarms.length > 0 && (
+    <section
+      aria-label={L("రైతు బజార్లు", "Rythu Bazaars")}
+      className="mt-3 rounded-3xl bg-[var(--surface)] p-3.5 shadow-sm ring-1 ring-black/5"
+    >
+      {/* Plain section title — NOT a collapsible any more. The
+          per-market rows below are the collapsibles; the header just
+          names the section, counts the markets and tells the buyer
+          how to see a market's prices. */}
+      <h3 className="font-display text-[16px] font-extrabold leading-tight text-[var(--text)]">
+        🏪 {L("రైతు బజార్లు", "Rythu Bazaars")}
+        <span className="ml-1.5 text-sm font-semibold text-[var(--dim)]">
+          · {marketFarms.length}
+        </span>
+      </h3>
+      <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+        {L(
+          `ధరలు చూడటానికి మార్కెట్‌ను నొక్కండి · ${bazaarsWithPrices} చోట్ల ధరలు ఉన్నాయి · ${bazaarsWithoutPrices} చోట్ల ధరలు ఇంకా లేవు`,
+          `Tap a market to see its prices · ${bazaarsWithPrices} with prices · ${bazaarsWithoutPrices} without prices yet`,
+        )}
+      </p>
+      <div ref={bazaarRef} className="mt-1.5">
+        {marketFarms.map((f) => {
+          const entry = boardByFarm.get(f.id);
+          const rowDate = entry ? boardDateFor(entry) : null;
+          const expanded = expandedBazaarId === f.id;
+          const showAll = bazaarShowAll.has(f.id);
+          const visibleItems = entry
+            ? showAll
+              ? entry.items
+              : entry.items.slice(0, 4)
+            : [];
+          return (
+            <div
+              key={f.id}
+              data-farm-card={f.id}
+              className={`border-t border-[var(--border)] first:border-t-0 ${
+                selectedFarmId === f.id ? "map-selected rounded-xl" : ""
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setExpandedBazaar(expanded ? null : f.id)}
+                aria-expanded={expanded}
+                aria-label={L(
+                  `${f.farmerName} — ${expanded ? "ధరలు మూసివేయండి" : "ధరలు చూడండి"}`,
+                  `${f.farmerName} — ${expanded ? "hide prices" : "see prices"}`,
+                )}
+                className="flex w-full items-center gap-2.5 py-2.5 text-left"
+              >
+                <span
+                  aria-hidden
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg"
+                >
+                  🏪
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-bold leading-snug text-[var(--text)]">
+                    {f.farmerName}
+                  </span>
+                  <span className="block truncate text-xs leading-snug text-[var(--dim)]">
+                    {locationLine(f, lang)}
+                  </span>
+                </span>
+                <span className="flex shrink-0 flex-col items-end gap-1">
+                  {entry ? (
+                    <PricesAvailableBadge count={entry.items.length} />
+                  ) : (
+                    <NoPricesBadge />
+                  )}
+                  {entry && rowDate && (
+                    <span className="text-[11px] font-semibold text-[var(--dim)]">
+                      {lang === "en"
+                        ? `Prices dated ${rowDate}`
+                        : `ధరల తేదీ: ${rowDate}`}
+                    </span>
+                  )}
+                </span>
+                <span
+                  aria-hidden
+                  className="shrink-0 text-base font-bold text-[var(--dim)]"
+                >
+                  {expanded ? "⌄" : "›"}
+                </span>
+              </button>
+              {expanded && entry && (
+                <div className="pb-2.5">
+                  <div>
+                    {visibleItems.map((l) => (
+                      <button
+                        key={l.id}
+                        type="button"
+                        onClick={() => showBoardOnMap(f.id)}
+                        aria-label={L(
+                          `${productName(l, lang)} — మ్యాప్‌లో ${f.farmerName} చూడండి`,
+                          `${productName(l, lang)} — see ${f.farmerName} on the map`,
+                        )}
+                        className="flex w-full items-center gap-2.5 border-t border-[var(--border)] py-2 text-left first:border-t-0"
+                      >
+                        <span
+                          aria-hidden
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg"
+                        >
+                          {productEmoji(l.productEn)}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-bold leading-snug text-[var(--text)]">
+                            {productName(l, lang)}
+                          </span>
+                          <span className="block truncate text-xs leading-snug text-[var(--dim)]">
+                            {lang === "en"
+                              ? (l.productTe ?? l.productEn)
+                              : l.productEn}
+                          </span>
+                        </span>
+                        {l.soldOut ? (
+                          <span className="shrink-0 rounded-full bg-[#e05224]/10 px-2 py-1 text-xs font-extrabold text-[var(--terra)]">
+                            {L("అయిపోయింది", "Sold out")}
+                          </span>
+                        ) : (
+                          <span className="font-display shrink-0 text-[15px] font-extrabold text-[#14532d]">
+                            ₹{l.priceInr.toLocaleString("en-IN")}
+                            <span className="text-xs font-bold text-[var(--dim)]">
+                              /{unitPer(l.unit as Unit, lang)}
+                            </span>
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2 pt-1">
+                    {entry.items.length > 4 ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleBazaarShowAll(f.id)}
+                        aria-expanded={showAll}
+                        className="rounded-full px-2 py-1 text-sm font-extrabold text-[#14532d]"
+                      >
+                        {showAll
+                          ? L("తక్కువ చూపించండి ⌃", "Show less ⌃")
+                          : L(
+                              `అన్ని ధరలు చూడండి (${entry.items.length}) →`,
+                              `See all prices (${entry.items.length}) →`,
+                            )}
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => showBoardOnMap(f.id)}
+                      className="shrink-0 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-white shadow-md"
+                    >
+                      {L("🗺️ మ్యాప్‌లో చూడండి", "🗺️ See on map")}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => goFarm(f.id)}
+                    aria-label={L(
+                      `${f.farmerName} పేజీ చూడండి`,
+                      `See ${f.farmerName}'s page`,
+                    )}
+                    className="mt-1 w-full text-right text-sm font-bold text-[var(--accent)]"
+                  >
+                    {L("ఈ మార్కెట్ చూడండి →", "See this market →")}
+                  </button>
+                </div>
+              )}
+              {expanded && !entry && (
+                <div className="pb-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--surface-alt)] px-3 py-2.5 ring-1 ring-black/5">
+                    <p className="min-w-0 text-[13px] font-bold text-[var(--text)]">
+                      {L(
+                        "ధరలు ఇంకా లేవు — ఇక్కడ ధర పెట్టిన మొదటి వారు మీరే అవ్వండి",
+                        "No prices yet — be the first to post a price here",
+                      )}
+                    </p>
+                    <a
+                      href={whatsappPostUrl(lang)}
+                      target="_blank"
+                      rel="noopener"
+                      aria-label={L(
+                        `${f.farmerName} కోసం WhatsApp లో ధర పెట్టండి`,
+                        `Post a price for ${f.farmerName} on WhatsApp`,
+                      )}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[13px] font-extrabold text-[#14532d] shadow ring-1 ring-black/10"
+                    >
+                      <WhatsAppGlyph size={15} color="#25d366" />
+                      {L("WhatsApp లో పెట్టండి", "Post on WhatsApp")}
+                    </a>
+                  </div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <a
+                      href={`tel:+91${f.phone}`}
+                      aria-label={L(
+                        `${f.farmerName} కు కాల్ చేయండి`,
+                        `Call ${f.farmerName}`,
+                      )}
+                      className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-3 text-center text-base font-extrabold text-white shadow-md"
+                    >
+                      {L("📞 కాల్ చేయి", "📞 Call")}
+                    </a>
+                    <a
+                      href={whatsappUrl(f.phone, lang)}
+                      target="_blank"
+                      rel="noopener"
+                      aria-label={L(
+                        `${f.farmerName} కు WhatsApp చేయండి`,
+                        `WhatsApp ${f.farmerName}`,
+                      )}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25d366] shadow-md"
+                    >
+                      <WhatsAppGlyph size={20} color="#ffffff" />
+                    </a>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => goFarm(f.id)}
+                    aria-label={L(
+                      `${f.farmerName} పేజీ చూడండి`,
+                      `See ${f.farmerName}'s page`,
+                    )}
+                    className="mt-1.5 w-full text-right text-sm font-bold text-[var(--accent)]"
+                  >
+                    {L("ఈ మార్కెట్ చూడండి →", "See this market →")}
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+
+  /**
+   * The comparison view (see the `comparison` memo): rendered INSTEAD
+   * of the farmers + bazaars sections while a crop is selected. One
+   * white card per product+unit group: a header naming the crop in
+   * both languages, its unit and how many places sell it; then one
+   * row per place, cheapest first — place name + village/district,
+   * that place's price big, its OWN price date (a market's recorded
+   * list date — MVP 28 Nov 2026, Patamata 24 Nov 2026 — or the day
+   * the listing was posted; never another place's date, never
+   * "today" for a stale list), a "★ Cheapest" tag on the lowest
+   * price and "₹N more" on every dearer row, and Call + See on map
+   * on every row (Call dials that place's own phone; See on map
+   * reuses showBoardOnMap — closes the sheet, flies to that pin).
+   * The wrapper carries bazaarRef so a pin tap can still scroll to
+   * the selected place's row (scrollToFarm looks there when the
+   * bazaar rows are not rendered).
+   */
+  const comparisonSection = comparison && (
+    <div ref={bazaarRef} className="mt-2 flex flex-col gap-3">
+      {comparison.map((g) => (
+        <section
+          key={`${g.rep.productEn}|${g.unit}`}
+          aria-label={L(
+            `${productName(g.rep, "te")} ధరల పోలిక`,
+            `${g.rep.productEn} price comparison`,
+          )}
+          className="rounded-3xl bg-[var(--surface)] p-3.5 shadow-sm ring-1 ring-black/5"
+        >
+          <h3 className="font-display text-[16px] font-extrabold leading-tight text-[var(--text)]">
+            <span aria-hidden>{productEmoji(g.rep.productEn)}</span>{" "}
+            {productName(g.rep, lang)}
+            <span className="ml-1.5 text-sm font-semibold text-[var(--dim)]">
+              {lang === "en" ? (g.rep.productTe ?? "") : g.rep.productEn}
+            </span>
+          </h3>
+          <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+            {unitLabel(g.unit, lang)}
+            {" · "}
+            {L(
+              `${g.rows.length} చోట్లు అమ్ముతున్నాయి`,
+              `${g.rows.length} ${g.rows.length === 1 ? "place" : "places"} selling`,
+            )}
+            {" · "}
+            {L("చౌకది ముందు", "cheapest first")}
+          </p>
+          <div className="mt-1.5">
+            {g.rows.map((l) => {
+              const f = l.farm;
+              const market = isMarketFarm(f);
+              const listDate = market ? marketPriceDate(f, lang) : null;
+              const diff = l.priceInr - g.cheapest;
+              return (
+                <div
+                  key={l.id}
+                  data-farm-card={f.id}
+                  className={`border-t border-[var(--border)] first:border-t-0 ${
+                    selectedFarmId === f.id
+                      ? "map-selected rounded-xl"
+                      : ""
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 pb-1 pt-2.5">
+                    <span
+                      aria-hidden
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg"
+                    >
+                      {market ? "🏪" : "👨‍🌾"}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-bold leading-snug text-[var(--text)]">
+                        {f.farmerName}
+                      </span>
+                      <span className="block truncate text-xs leading-snug text-[var(--dim)]">
+                        {locationLine(f, lang)}
+                      </span>
+                      <span className="block text-[11px] font-semibold leading-snug text-[var(--dim)]">
+                        {listDate
+                          ? lang === "en"
+                            ? `Prices dated ${listDate}`
+                            : `ధరల తేదీ: ${listDate}`
+                          : lang === "en"
+                            ? `Posted ${dayLabel(l.createdAt)}`
+                            : `పెట్టిన తేదీ: ${dayLabel(l.createdAt)}`}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      <span className="font-display text-xl font-extrabold leading-none text-[#14532d]">
+                        ₹{l.priceInr.toLocaleString("en-IN")}
+                        <span className="text-xs font-bold text-[var(--dim)]">
+                          /{unitPer(g.unit, lang)}
+                        </span>
+                      </span>
+                      {diff === 0 ? (
+                        <span className="rounded-full bg-[#e8f5e9] px-2 py-0.5 text-[11px] font-extrabold text-[#14532d] ring-1 ring-[#14532d]/25">
+                          ★ {L("అన్నిటికంటే చౌక", "Cheapest")}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-extrabold text-[var(--terra)]">
+                          ₹{diff.toLocaleString("en-IN")}{" "}
+                          {L("ఎక్కువ", "more")}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 pb-2.5">
+                    <a
+                      href={`tel:+91${f.phone}`}
+                      aria-label={L(
+                        `${f.farmerName} కు కాల్ చేయండి`,
+                        `Call ${f.farmerName}`,
+                      )}
+                      className="flex-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-2.5 text-center text-sm font-extrabold text-white shadow-md"
+                    >
+                      {L("📞 కాల్ చేయి", "📞 Call")}
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => showBoardOnMap(f.id)}
+                      aria-label={L(
+                        `మ్యాప్‌లో ${f.farmerName} చూడండి`,
+                        `See ${f.farmerName} on the map`,
+                      )}
+                      className="shrink-0 rounded-full bg-white px-4 py-2.5 text-sm font-extrabold text-[#14532d] shadow ring-1 ring-black/10"
+                    >
+                      {L("🗺️ మ్యాప్‌లో చూడండి", "🗺️ See on map")}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+    </div>
   );
 
   /**
@@ -2189,166 +2707,6 @@ function HomeView({
               }`}
             >
               <div className="max-h-[62dvh] min-h-0 overflow-y-auto overflow-x-hidden">
-            {/* Daily price board — the FIRST thing in the sheet,
-                above the farm cards. Grouped by market: EVERY Rythu
-                Bazaar with prices gets its own group, headed by its
-                name, its "Prices available • N items" badge and its
-                OWN price-list date (MVP 28 Nov 2026, Patamata 24 Nov
-                2026 — never one date for all). The markets with no
-                prices are named once below the groups under "No
-                prices yet at these markets", so where data exists and
-                where it doesn't is visible at a glance. Driven by the
-                bazaar listings (unfiltered data), so it is useful on
-                launch day even before any farmer posts. */}
-            {(boardMarkets.length > 0 || emptyMarkets.length > 0) && (
-              <section
-                aria-label={L("ధరల బోర్డు", "Price board")}
-                className="mt-2 rounded-3xl bg-[var(--surface)] p-3.5 shadow-sm ring-1 ring-black/5"
-              >
-                <h3 className="font-display text-[16px] font-extrabold leading-tight text-[var(--text)]">
-                  {L("ధరల బోర్డు", "Price board")}
-                </h3>
-                <p className="mt-0.5 text-xs font-semibold text-[var(--dim)]">
-                  {L(
-                    "ప్రతి మార్కెట్ ధరలు దాని స్వంత ధరల జాబితా నుండే · ప్రతి ఉదయం నవీకరిస్తాం",
-                    "Each market's prices come from its own price list · Updated every morning",
-                  )}
-                </p>
-                {boardMarkets.map((m) => {
-                  const expanded = boardExpandedFarms.has(m.farm.id);
-                  const visible = expanded
-                    ? m.items
-                    : m.items.slice(0, 4);
-                  const groupDate = boardDateFor(m);
-                  return (
-                    <div
-                      key={m.farm.id}
-                      className="mt-3 border-t border-[var(--border)] pt-3"
-                    >
-                      <p className="truncate text-[14px] font-extrabold text-[#14532d]">
-                        {m.farm.farmerName}
-                        <span className="font-semibold text-[var(--dim)]">
-                          {" · "}
-                          {locationLine(m.farm, lang)}
-                        </span>
-                      </p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        <PricesAvailableBadge count={m.items.length} />
-                        {groupDate && (
-                          <span className="text-xs font-semibold text-[var(--dim)]">
-                            {lang === "en"
-                              ? `Prices dated ${groupDate}`
-                              : `ధరల తేదీ: ${groupDate}`}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-1">
-                        {visible.map((l) => (
-                          <button
-                            key={l.id}
-                            type="button"
-                            onClick={() => showBoardOnMap(m.farm.id)}
-                            aria-label={L(
-                              `${productName(l, lang)} — మ్యాప్‌లో ${m.farm.farmerName} చూడండి`,
-                              `${productName(l, lang)} — see ${m.farm.farmerName} on the map`,
-                            )}
-                            className="flex w-full items-center gap-2.5 border-t border-[var(--border)] py-2 text-left first:border-t-0"
-                          >
-                            <span
-                              aria-hidden
-                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg"
-                            >
-                              {productEmoji(l.productEn)}
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-sm font-bold leading-snug text-[var(--text)]">
-                                {productName(l, lang)}
-                              </span>
-                              <span className="block truncate text-xs leading-snug text-[var(--dim)]">
-                                {lang === "en"
-                                  ? (l.productTe ?? l.productEn)
-                                  : l.productEn}
-                              </span>
-                            </span>
-                            {l.soldOut ? (
-                              <span className="shrink-0 rounded-full bg-[#e05224]/10 px-2 py-1 text-xs font-extrabold text-[var(--terra)]">
-                                {L("అయిపోయింది", "Sold out")}
-                              </span>
-                            ) : (
-                              <span className="font-display shrink-0 text-[15px] font-extrabold text-[#14532d]">
-                                ₹{l.priceInr.toLocaleString("en-IN")}
-                                <span className="text-xs font-bold text-[var(--dim)]">
-                                  /{unitPer(l.unit as Unit, lang)}
-                                </span>
-                              </span>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="mt-1 flex items-center justify-between gap-2 pt-1">
-                        {m.items.length > 4 ? (
-                          <button
-                            type="button"
-                            onClick={() => toggleBoardFarm(m.farm.id)}
-                            aria-expanded={expanded}
-                            className="rounded-full px-2 py-1 text-sm font-extrabold text-[#14532d]"
-                          >
-                            {expanded
-                              ? L("తక్కువ చూపించండి ⌃", "Show less ⌃")
-                              : L(
-                                  `అన్ని ధరలు చూడండి (${m.items.length}) →`,
-                                  `See all prices (${m.items.length}) →`,
-                                )}
-                          </button>
-                        ) : (
-                          <span />
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => showBoardOnMap(m.farm.id)}
-                          className="shrink-0 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-white shadow-md"
-                        >
-                          {L("🗺️ మ్యాప్‌లో చూడండి", "🗺️ See on map")}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-                {emptyMarkets.length > 0 && (
-                  <div className="mt-3 border-t border-[var(--border)] pt-3">
-                    <p className="flex flex-wrap items-center gap-2 text-[13px] font-extrabold text-[var(--text)]">
-                      {L(
-                        "ఈ మార్కెట్లలో ధరలు ఇంకా లేవు",
-                        "No prices yet at these markets",
-                      )}
-                      <NoPricesBadge />
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {emptyMarkets.map((f) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => showBoardOnMap(f.id)}
-                          aria-label={L(
-                            `${f.farmerName} ను మ్యాప్‌లో చూడండి — ధరలు ఇంకా లేవు`,
-                            `See ${f.farmerName} on the map — no prices yet`,
-                          )}
-                          className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-[13px] font-bold text-[var(--text)] ring-1 ring-black/5"
-                        >
-                          {f.farmerName}
-                          {f.district && (
-                            <span className="font-semibold text-[var(--dim)]">
-                              {" · "}
-                              {f.district}
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </section>
-            )}
             {search && (
               <div className="mt-2 flex items-center justify-between gap-2 rounded-full bg-[var(--turmeric)]/25 py-1.5 pl-3.5 pr-1.5 ring-1 ring-[var(--turmeric)]/50">
                 <p className="min-w-0 truncate text-sm font-bold text-[var(--text)]">
@@ -2375,28 +2733,26 @@ function HomeView({
                 {locMsg}
               </p>
             )}
-            <div
-              ref={listRef}
-              className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-[7vw] pb-1 pt-2.5 sm:px-[10vw]"
-              aria-label={L("పొలాల జాబితా", "Farm list")}
-            >
-              {/* One card group per PLACE, in pin order: a place with
-                  listings shows its listing cards; a place without
-                  shows its own PlaceCard. Every pin therefore scrolls
-                  to a card that belongs to that exact place. */}
-              {farms.map((f) => {
-                const fl = sortedListings.filter((l) => l.farm.id === f.id);
-                if (fl.length === 0)
-                  return placeCardFor(
-                    f,
-                    "w-[84vw] max-w-[350px] shrink-0 snap-center",
-                  );
-                return fl.map((listing) =>
-                  cardFor(listing, "w-[84vw] max-w-[350px] shrink-0 snap-center"),
-                );
-              })}
-              <div aria-hidden className="w-14 shrink-0" />
-            </div>
+            {/* Sheet content. With NO crop selected: the two
+                sections — individual farmers' full cards first, then
+                the Rythu Bazaars rows, each row expanding in place
+                to show that market's own prices (the old standalone
+                price board is gone; its prices live in these rows
+                now). While a crop IS selected (search or pill), the
+                price COMPARISON replaces both sections: every place
+                selling that crop, farmers and markets together,
+                cheapest first. Clearing the search ("See all ✕"
+                above) returns to the two sections. Every pin still
+                scrolls to a card/row that belongs to that exact
+                place (scrollToFarm looks in both). */}
+            {comparison ? (
+              comparisonSection
+            ) : (
+              <>
+                {farmersSection}
+                {bazaarsSection}
+              </>
+            )}
               </div>
             </div>
           </div>
@@ -3334,7 +3690,7 @@ export function App() {
         <BottomNav active={tab} onChange={changeTab} />
       )}
       {view.kind === "sell" && (
-        <main className="mx-auto max-w-2xl px-4 pb-10 pt-[max(1rem,env(safe-area-inset-top))]">
+        <main className="mx-auto max-w-2xl px-4 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))]">
           <div className="mb-3 flex items-center justify-between">
             <button
               type="button"

@@ -6,7 +6,19 @@ import {
   addListing,
   fileToBase64,
 } from "./supabaseApi";
-import { AP_CENTRE, PRODUCTS, UNITS, unitLabel, type Unit } from "./data";
+import {
+  DISTRICTS,
+  PRODUCTS,
+  UNITS,
+  haversineKm,
+  unitLabel,
+  type Unit,
+} from "./data";
+import {
+  isShortMapsLink,
+  parsePastedLocation,
+  type ParsedLocation,
+} from "./parseLocation";
 import { useLang } from "./i18n";
 import { FarmMap } from "./MapView";
 
@@ -278,6 +290,36 @@ function listingError(
 
 type GpsState = "finding" | "ok" | "failed" | "idle";
 
+/** Where the farm's location came from — shown to the poster so they
+ *  can confirm whose place the pin is on before posting. */
+type LocSource = "gps" | "paste" | "search" | "pin" | null;
+
+/** One result in the place search: a real geocoded place (an Andhra
+ *  Pradesh district HQ from the local list, or a Nominatim result
+ *  biased to India / Andhra Pradesh) the poster can pick. Picking it
+ *  moves the pin to ITS coordinates — never the phone's own city. */
+interface PlaceResult {
+  name: string;
+  detail: string;
+  lat: number;
+  lng: number;
+}
+
+/** Name of the nearest district HQ to a point, as a "near …" hint —
+ *  only when it is genuinely near (within ~60 km). */
+function nearestDistrictName(c: { lat: number; lng: number }): string | null {
+  let best: string | null = null;
+  let bestKm = 60;
+  for (const d of DISTRICTS) {
+    const km = haversineKm(c, d);
+    if (km < bestKm) {
+      bestKm = km;
+      best = d.name;
+    }
+  }
+  return best;
+}
+
 /** One nudge step for the pin on the mini map: ~120 metres. */
 const NUDGE = 0.0011;
 
@@ -293,16 +335,97 @@ export function FarmerForm({
   const [phone, setPhone] = useState("");
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [gps, setGps] = useState<GpsState>("idle");
-  const [village, setVillage] = useState("");
+  // The place name OF THE PIN — set only from the same source that set
+  // the coordinates (a picked search result, a pasted link's place
+  // name, or a reverse-geocode of the exact pin point). There is NO
+  // free-typed village label any more: a typed name that disagrees
+  // with the pin ("anakapalli" over Toronto GPS coordinates) was the
+  // Scarborough bug. This is what gets saved as the farm's village.
+  const [placeName, setPlaceName] = useState("");
   const [listings, setListings] = useState<ListingDraft[]>([emptyListing()]);
   const [error, setError] = useState<string | null>(null);
   // Location editing: GPS is the automatic default; the small pencil
-  // opens the editor (village name, mini-map pin nudge, GPS re-take).
+  // opens the editor — ONE place box (search a place name, or paste a
+  // Maps link / coordinates), the mini-map pin nudge, GPS re-take.
   const [editingLoc, setEditingLoc] = useState(false);
   const [locEdited, setLocEdited] = useState(false);
+  const [locSource, setLocSource] = useState<LocSource>(null);
+  // True once the poster has set a location THEMSELVES (picked search
+  // result, pasted link or pin nudge). The automatic GPS fix must
+  // never overwrite it — the admin posting for a seller would
+  // otherwise watch the seller's pin silently jump back to the
+  // admin's own phone (or the GPS resolving late would clobber the
+  // picked/pasted place).
+  const userSetLoc = useRef(false);
   const triedGps = useRef(false);
+  // The ONE place box: a place name to search, OR a pasted Google Maps
+  // link / shared location / plain coordinates — one input, one flow.
+  const [placeText, setPlaceText] = useState("");
+  const [remoteResults, setRemoteResults] = useState<PlaceResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [locError, setLocError] = useState<string | null>(null);
+  const [locNote, setLocNote] = useState<string | null>(null);
+  const [locBusy, setLocBusy] = useState(false);
+  const searchAbort = useRef<AbortController | null>(null);
+  // The name of the last picked result — the box then holds that name,
+  // and the search effect must not re-search the name it just picked.
+  const pickedText = useRef("");
+  // "lat,lng" key of the point the pin is on; async name lookups
+  // (reverse geocode) check it before writing, so a name fetched for
+  // an old point can never land on a moved pin.
+  const coordsKey = useRef("");
 
-  const findLocation = () => {
+  // Reverse-geocode the name of the EXACT point the pin is on, so the
+  // name shown beside the coordinates always belongs to those
+  // coordinates: a GPS fix in Toronto reads "Scarborough, Toronto",
+  // never a name meant for somewhere else. Best-effort — on any
+  // failure the name stays blank and the coordinates speak for
+  // themselves; a name is never guessed.
+  const reverseName = async (c: { lat: number; lng: number }) => {
+    const key = `${c.lat},${c.lng}`;
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${c.lat}&lon=${c.lng}&zoom=14&addressdetails=1`,
+      );
+      if (!res.ok) return;
+      const j = (await res.json()) as {
+        address?: Record<string, string>;
+      };
+      if (coordsKey.current !== key) return; // the pin moved meanwhile
+      const a = j.address ?? {};
+      const primary =
+        a.village || a.town || a.city || a.suburb || a.county || "";
+      const secondary = a.state || a.city || "";
+      const name = [primary, secondary]
+        .filter((v, i, arr) => v && arr.indexOf(v) === i)
+        .join(", ");
+      if (name) setPlaceName(name);
+    } catch {
+      /* offline / blocked — coordinates alone are shown */
+    }
+  };
+
+  // Set the pin AND its name from ONE source in one step — the two can
+  // never disagree. With no name supplied, the name is looked up for
+  // exactly these coordinates (reverse geocode above).
+  const applyCoords = (
+    c: { lat: number; lng: number },
+    source: LocSource,
+    name?: string | null,
+  ) => {
+    coordsKey.current = `${c.lat},${c.lng}`;
+    setCoords(c);
+    setLocSource(source);
+    setLocEdited(true);
+    if (name) {
+      setPlaceName(name);
+    } else {
+      setPlaceName("");
+      void reverseName(c);
+    }
+  };
+
+  const findLocation = (explicit = false) => {
     if (!("geolocation" in navigator)) {
       setGps("failed");
       return;
@@ -310,9 +433,23 @@ export function FarmerForm({
     setGps("finding");
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        // A location the poster set themselves wins over an automatic
+        // fix that merely resolved late; only an explicit re-take
+        // (the button below) replaces it.
+        if (userSetLoc.current && !explicit) {
+          setGps("ok");
+          return;
+        }
+        const c = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        coordsKey.current = `${c.lat},${c.lng}`;
+        setCoords(c);
         setGps("ok");
         setLocEdited(false);
+        setLocSource("gps");
+        // The name must describe THIS fix — clear any old name and
+        // look up the name of the GPS point itself.
+        setPlaceName("");
+        void reverseName(c);
       },
       () => setGps("failed"),
       { enableHighAccuracy: true, timeout: 15000 },
@@ -328,32 +465,212 @@ export function FarmerForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const spot = coords ?? AP_CENTRE;
+  // The pin exists ONLY at real coordinates — the farmer's GPS fix, a
+  // pasted seller location, or a nudge of one of those. There is no
+  // default starting point any more: the old `coords ?? AP_CENTRE`
+  // base showed the pin near Vijayawada (16.5, 80.6) whenever GPS had
+  // no fix, and the first nudge tap then SAVED that Vijayawada point
+  // as the farm's location.
   const nudgePin = (dLat: number, dLng: number) => {
-    setCoords({
-      lat: Math.min(90, Math.max(-90, spot.lat + dLat)),
-      lng: Math.min(180, Math.max(-180, spot.lng + dLng)),
-    });
+    if (!coords) return;
+    const c = {
+      lat: Math.min(90, Math.max(-90, coords.lat + dLat)),
+      lng: Math.min(180, Math.max(-180, coords.lng + dLng)),
+    };
+    // A ~120 m nudge stays in the same locality, so the pin's name
+    // still belongs to it; just retire any in-flight name lookup for
+    // the pre-nudge point.
+    coordsKey.current = `${c.lat},${c.lng}`;
+    setCoords(c);
     setLocEdited(true);
+    userSetLoc.current = true;
+    if (locSource === "gps" || locSource === null) setLocSource("pin");
+  };
+
+  const setFromPaste = (p: ParsedLocation) => {
+    applyCoords({ lat: p.lat, lng: p.lng }, "paste", p.placeName);
+    userSetLoc.current = true;
+    setLocError(null);
+    const near = nearestDistrictName(p);
+    setLocNote(
+      L(
+        `✓ పిన్ ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} వద్ద పెట్టాం${p.placeName ? ` · ${p.placeName}` : near ? ` · ${near} దగ్గర` : ""} — కింద మ్యాప్‌లో చూసి, సరిగ్గా ఉంటే “అయింది ✓” నొక్కండి.`,
+        `✓ Pin set to ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}${p.placeName ? ` · ${p.placeName}` : near ? ` · near ${near}` : ""} — check it on the map below, then tap “Done ✓”.`,
+      ),
+    );
+  };
+
+  // The box holds a link / coordinates (not a place name): read the
+  // location out of it and put the pin there.
+  const applyPastedLocation = async () => {
+    setLocError(null);
+    setLocNote(null);
+    const parsed = parsePastedLocation(placeText);
+    if (parsed) {
+      setFromPaste(parsed);
+      return;
+    }
+    if (isShortMapsLink(placeText)) {
+      // A short link carries no coordinates itself — the place only
+      // appears after the redirect resolves. Try that; if the browser
+      // won't follow it, say exactly what to do instead of guessing.
+      setLocBusy(true);
+      try {
+        const res = await fetch(placeText.trim(), { redirect: "follow" });
+        const resolved = parsePastedLocation(res.url ?? "");
+        if (resolved) {
+          setFromPaste(resolved);
+          return;
+        }
+      } catch {
+        /* fall through to the plain instruction below */
+      } finally {
+        setLocBusy(false);
+      }
+      setLocError(
+        L(
+          "ఈ చిన్న లింక్‌లో స్థానం లేదు — దాన్ని ఒకసారి తెరిచి, పూర్తి Google Maps లింక్ లేదా కోఆర్డినేట్లు కాపీ చేసి అతికించండి.",
+          "That short link doesn't carry the location itself — open it once, then paste the full Google Maps link or the coordinates.",
+        ),
+      );
+      return;
+    }
+    setLocError(
+      L(
+        "దీని నుండి స్థానం చదవలేకపోయాం — Google Maps లింక్ లేదా 17.73, 83.27 లాంటి కోఆర్డినేట్లు అతికించండి.",
+        "Couldn't read a location from this — paste a Google Maps link or coordinates like 17.73, 83.27",
+      ),
+    );
+  };
+
+  // Instant local matches: the 26 Andhra Pradesh district HQs are
+  // real places with real coordinates, so "anakapalli" can be picked
+  // even before (or without) the online search answering.
+  const localResults = (q: string): PlaceResult[] => {
+    const n = q.trim().toLowerCase();
+    if (n.length < 3) return [];
+    return DISTRICTS.filter(
+      (d) => d.name.toLowerCase().includes(n) || n.includes(d.name.toLowerCase()),
+    )
+      .slice(0, 3)
+      .map((d) => ({
+        name: d.name,
+        detail: L("ఆంధ్రప్రదేశ్", "Andhra Pradesh"),
+        lat: d.lat,
+        lng: d.lng,
+      }));
+  };
+
+  // Place-name search, geocoded for real: Nominatim restricted to
+  // India (countrycodes=in) and biased to Andhra Pradesh (an AP
+  // viewbox the results are ranked against, plus "Andhra Pradesh" in
+  // the query) — a place name can NEVER resolve to the phone's own
+  // city the way the old GPS-only pin did in Toronto. Debounced;
+  // failures just leave the local district matches and the paste
+  // option, with a plain note — no result is ever invented.
+  useEffect(() => {
+    const q = placeText.trim();
+    if (
+      q.length < 3 ||
+      q === pickedText.current ||
+      parsePastedLocation(q) ||
+      isShortMapsLink(q)
+    ) {
+      setRemoteResults([]);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    const timer = setTimeout(async () => {
+      searchAbort.current?.abort();
+      const ctrl = new AbortController();
+      searchAbort.current = ctrl;
+      try {
+        const url =
+          "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=in&addressdetails=1&viewbox=76.4,19.9,86.4,12.5&bounded=0&q=" +
+          encodeURIComponent(`${q}, Andhra Pradesh, India`);
+        const res = await fetch(url, { signal: ctrl.signal });
+        if (!res.ok) throw new Error("place search failed");
+        const items = (await res.json()) as Array<{
+          lat: string;
+          lon: string;
+          name?: string;
+          display_name: string;
+          address?: Record<string, string>;
+        }>;
+        const locals = localResults(q);
+        const mapped: PlaceResult[] = [];
+        for (const it of items) {
+          const lat = Number(it.lat);
+          const lng = Number(it.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          // Skip a remote twin of a local district result (~2 km).
+          if (
+            locals.some(
+              (l) => Math.abs(l.lat - lat) < 0.02 && Math.abs(l.lng - lng) < 0.02,
+            )
+          )
+            continue;
+          const a = it.address ?? {};
+          const name =
+            it.name ||
+            a.village ||
+            a.town ||
+            a.city ||
+            a.suburb ||
+            it.display_name.split(",")[0] ||
+            q;
+          const detail =
+            [a.county || a.state_district || "", a.state || ""]
+              .filter((v, i, arr) => v && arr.indexOf(v) === i)
+              .join(", ") || it.display_name;
+          mapped.push({ name, detail, lat, lng });
+        }
+        setRemoteResults(mapped);
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") setRemoteResults([]);
+      } finally {
+        if (!ctrl.signal.aborted) setSearching(false);
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placeText]);
+
+  // Picking a result is THE way a searched place reaches the pin:
+  // pin, mini-map centre and place name all become the result's own.
+  const pickResult = (r: PlaceResult) => {
+    applyCoords({ lat: r.lat, lng: r.lng }, "search", r.name);
+    userSetLoc.current = true;
+    pickedText.current = r.name;
+    setPlaceText(r.name);
+    setRemoteResults([]);
+    setLocError(null);
+    setLocNote(
+      L(
+        `✓ పిన్ ${r.name} వద్ద పెట్టాం (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}) — కింద మ్యాప్‌లో చూసి, సరిగ్గా ఉంటే “అయింది ✓” నొక్కండి.`,
+        `✓ Pin set at ${r.name} (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}) — check it on the map below, then tap “Done ✓”.`,
+      ),
+    );
   };
 
   const create = useMutation({
     mutationFn: async () => {
-      // Only the farmer's REAL location is ever posted — the GPS fix
-      // or a pin they placed themselves. `spot` (the AP-centre picker
-      // starting point) must never be saved as the farm's location:
-      // that silently pinned GPS-less farms near Vijayawada.
+      // Only a REAL location is ever posted — the poster's GPS fix,
+      // the seller's pasted location, or a nudge of one of those.
+      // There is no default point to fall back to: with no real
+      // location the post is blocked here.
       if (!coords)
         throw new Error(
           L(
-            "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి లేదా మ్యాప్‌లో మీ ఊరు ఎంచుకోండి.",
-            "Location is needed to show your crop on the map — please allow location or pick your village on the map.",
+            "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి, లేదా ✏️ నొక్కి మీ ఊరు వెతకండి / అమ్మేవారు పంపిన స్థాన లింక్ అతికించండి.",
+            "Location is needed to show your crop on the map — please allow location, or tap ✏️ and search for your place / paste the seller's location link.",
           ),
         );
       return createFarm({
         farmerName: farmerName.trim(),
         phone: phone.trim(),
-        village: village.trim(),
+        village: placeName.trim(),
         lat: coords.lat,
         lng: coords.lng,
         listings: listings.map(listingPayload),
@@ -388,8 +705,8 @@ export function FarmerForm({
       setEditingLoc(true);
       return setError(
         L(
-          "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి లేదా మ్యాప్‌లో మీ ఊరు ఎంచుకోండి.",
-          "Location is needed to show your crop on the map — please allow location or pick your village on the map.",
+          "మీ పంటను మ్యాప్‌లో చూపించడానికి స్థానం అవసరం — దయచేసి స్థానాన్ని అనుమతించండి, లేదా ✏️ నొక్కి మీ ఊరు వెతకండి / అమ్మేవారు పంపిన స్థాన లింక్ అతికించండి.",
+          "Location is needed to show your crop on the map — please allow location, or tap ✏️ and search for your place / paste the seller's location link.",
         ),
       );
     }
@@ -443,28 +760,63 @@ export function FarmerForm({
       </section>
 
       {/* Location: taken automatically from GPS. A small pencil ✏️ beside
-          it opens the editor — type the village / place name, nudge the
-          pin on a small map, or re-take the GPS fix. The location IS
-          required to post (see submit): with no GPS fix and no pin the
-          farmer places, there is no true place to put the farm on the
-          map, and no fallback point is ever invented for it. */}
+          it opens the editor — ONE place box (search a place name and
+          pick it, or paste the seller's sent Maps link / coordinates),
+          nudge the pin on a small map, or re-take the GPS fix. The
+          place name shown is always the pin's own name. The location
+          IS required to post (see submit): with no GPS fix and no real
+          location entered, there is no true place to put the farm on
+          the map, and no fallback point is ever invented for it. */}
       <section className="space-y-3">
         <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
-              {gps === "ok" ? (
-                <p className="text-sm font-semibold text-[var(--accent)]">
-                  ✓{" "}
-                  {locEdited
-                    ? L("మీ పొలం స్థానం సరిచేయబడింది", "Your farm location is set")
-                    : L(
-                        "మీ పొలం స్థానం దొరికింది — కొనేవారు మ్యాప్‌లో మిమ్మల్ని కనుగొంటారు.",
-                        "Your farm location was found — buyers will find you on the map.",
+              {coords ? (
+                <>
+                  <p className="text-sm font-semibold text-[var(--accent)]">
+                    ✓{" "}
+                    {locSource === "paste"
+                      ? L(
+                          "అమ్మేవారి స్థానం పెట్టాం — పోస్ట్ అయ్యేది ఇదే స్థానం",
+                          "Seller's location is set — this is the location that will be posted",
+                        )
+                      : locSource === "search"
+                        ? L(
+                            "మీరు వెతికిన స్థానం పెట్టాం — కొనేవారు మ్యాప్‌లో మిమ్మల్ని కనుగొంటారు.",
+                            "Your searched place is set — buyers will find you on the map.",
+                          )
+                        : locEdited
+                          ? L("మీ పొలం స్థానం సరిచేయబడింది", "Your farm location is set")
+                          : L(
+                              "మీ పొలం స్థానం దొరికింది — కొనేవారు మ్యాప్‌లో మిమ్మల్ని కనుగొంటారు.",
+                              "Your farm location was found — buyers will find you on the map.",
+                            )}
+                    {/* The name beside the claim is the PIN's own name
+                        (same source as the coordinates below) — never a
+                        separately typed label. */}
+                    {placeName.trim() && (
+                      <span className="text-[var(--text)]"> · {placeName.trim()}</span>
+                    )}
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--dim)]">
+                    {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+                    {!placeName.trim() &&
+                      nearestDistrictName(coords) &&
+                      ` · ${L(`${nearestDistrictName(coords)} దగ్గర`, `near ${nearestDistrictName(coords)}`)}`}
+                  </p>
+                  {!editingLoc && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingLoc(true)}
+                      className="mt-1 text-left text-sm font-semibold text-[#14532d] underline decoration-dotted underline-offset-2"
+                    >
+                      {L(
+                        "వేరేవారి కోసం పోస్ట్ చేస్తున్నారా? వారి స్థానం వాడండి →",
+                        "Posting for a seller? Use their location instead →",
                       )}
-                  {village.trim() && (
-                    <span className="text-[var(--text)]"> · {village.trim()}</span>
+                    </button>
                   )}
-                </p>
+                </>
               ) : gps === "finding" ? (
                 <p className="text-sm text-[var(--dim)]">
                   {L(
@@ -478,14 +830,13 @@ export function FarmerForm({
                     "📍 స్థానం ఇంకా దొరకలేదు",
                     "📍 Location not found yet",
                   )}
-                  {village.trim() && <span> · {village.trim()}</span>}
                 </p>
               )}
-              {gps === "failed" && (
+              {gps === "failed" && !coords && (
                 <p className="mt-1 text-sm text-[var(--dim)]">
                   {L(
-                    "పోస్ట్ చేయడానికి స్థానం తప్పనిసరి — ఫోన్‌లో GPS ఆన్ చేసి మళ్ళీ ప్రయత్నించండి, లేదా ✏️ నొక్కి మ్యాప్‌లో మీ ఊరి దగ్గర పిన్ పెట్టండి.",
-                    "A location is required to post — turn on GPS and try again, or tap ✏️ and place the pin at your village on the map.",
+                    "పోస్ట్ చేయడానికి స్థానం తప్పనిసరి — ఫోన్‌లో GPS ఆన్ చేసి మళ్ళీ ప్రయత్నించండి, లేదా ✏️ నొక్కి మీ ఊరు వెతకండి / అమ్మేవారు పంపిన స్థాన లింక్ అతికించండి.",
+                    "A location is required to post — turn on GPS and try again, or tap ✏️ and search for your place / paste the location link the seller sent.",
                   )}
                 </p>
               )}
@@ -503,78 +854,191 @@ export function FarmerForm({
           </div>
 
           {editingLoc && (
-            <div className="mt-3 space-y-3 border-t border-[var(--border)] pt-3">
-              <div>
-                <label htmlFor="farmer-village" className={labelCls}>
-                  {L("మీ ఊరు / ప్లేస్ పేరు", "Your village / place name")}{" "}
-                  <span className="font-normal text-[var(--dim)]">
-                    {L("(కావాలంటేనే)", "(only if you want)")}
-                  </span>
+            <div className="mt-3 space-y-3 border-t border-[var(--border)] pt-3 pb-1">
+              {/* ONE place box, ONE flow. Type a village / town name and
+                  PICK a result — the pin, the mini-map and the place
+                  name all become that result's own (geocoded, Andhra
+                  Pradesh first, never the phone's city). The same box
+                  also accepts a pasted Google Maps link / shared
+                  location / coordinates from a seller's WhatsApp
+                  message. There is no separate village box: a free-typed
+                  name over GPS coordinates in another city was the
+                  Scarborough bug. */}
+              <div className="rounded-2xl bg-[var(--surface)] p-3 ring-1 ring-black/5">
+                <label htmlFor="place-search" className={labelCls}>
+                  {L("📍 మీ ఊరు / స్థానం వెతకండి", "📍 Search for your place")}
                 </label>
+                <p className="mt-1 text-xs text-[var(--dim)]">
+                  {L(
+                    "మీ ఊరు లేదా పట్టణం పేరు రాసి, కింద జాబితా నుండి ఎంచుకోండి — పిన్ ఆ స్థానానికే వెళ్తుంది. వేరేవారి కోసం పోస్ట్ చేస్తున్నారా? వారు WhatsApp లో పంపిన Google Maps లింక్ లేదా కోఆర్డినేట్లు కూడా ఇదే పెట్టెలో అతికించవచ్చు.",
+                    "Type your village or town name and pick it from the list below — the pin moves to that place. Posting for someone else? You can also paste the Google Maps link or coordinates they sent on WhatsApp into this same box.",
+                  )}
+                </p>
                 <input
-                  {...FIELDS.createFarm.village}
-                  id="farmer-village"
-                  placeholder={L("ఉదా: పెందుర్తి", "e.g. Pendurthi")}
-                  value={village}
-                  onChange={(e) => setVillage(e.target.value)}
-                  className={inputCls}
+                  id="place-search"
+                  type="text"
+                  autoComplete="off"
+                  aria-label={L("ఊరు వెతకండి, లేదా స్థాన లింక్ అతికించండి", "Search for a place, or paste a location link")}
+                  placeholder={L(
+                    "ఉదా: అనకాపల్లి — లేదా Maps లింక్ / 17.73, 83.27 అతికించండి",
+                    "e.g. Anakapalli — or paste a Maps link / 17.73, 83.27",
+                  )}
+                  value={placeText}
+                  onChange={(e) => {
+                    setPlaceText(e.target.value);
+                    setLocError(null);
+                    setLocNote(null);
+                  }}
+                  className="mt-2 w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)]"
                 />
+                {(() => {
+                  const pasted = parsePastedLocation(placeText);
+                  const shortLink = !pasted && isShortMapsLink(placeText);
+                  if (pasted || shortLink) {
+                    return (
+                      <button
+                        type="button"
+                        onClick={applyPastedLocation}
+                        disabled={locBusy}
+                        className="mt-2 w-full rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-white shadow-sm disabled:opacity-50"
+                      >
+                        {locBusy
+                          ? L("లింక్ తెరుస్తోంది…", "Opening the link…")
+                          : L("📌 ఈ స్థానం వాడండి", "📌 Use this location")}
+                      </button>
+                    );
+                  }
+                  const locals = localResults(placeText);
+                  const shown = [...locals, ...remoteResults];
+                  if (placeText.trim().length >= 3 && placeText.trim() !== pickedText.current) {
+                    if (shown.length > 0) {
+                      return (
+                        <ul className="mt-2 divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)]" aria-label={L("స్థాన ఫలితాలు", "Place results")}>
+                          {shown.map((r, i) => (
+                            <li key={`${r.name}-${r.lat}-${r.lng}-${i}`}>
+                              <button
+                                type="button"
+                                onClick={() => pickResult(r)}
+                                className="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-[var(--surface-alt)]"
+                              >
+                                <span aria-hidden>📍</span>
+                                <span className="min-w-0">
+                                  <span className="block truncate text-sm font-bold text-[var(--text)]">{r.name}</span>
+                                  <span className="block truncate text-xs text-[var(--dim)]">{r.detail}</span>
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      );
+                    }
+                    return (
+                      <p className="mt-2 text-xs text-[var(--dim)]">
+                        {searching
+                          ? L("వెతుకుతోంది…", "Searching…")
+                          : L(
+                              "ఆ పేరుతో స్థానం దొరకలేదు — జిల్లా / పట్టణం పేరు ప్రయత్నించండి, లేదా Maps లింక్ అతికించండి.",
+                              "No place found with that name — try the district / town name, or paste a Maps link.",
+                            )}
+                      </p>
+                    );
+                  }
+                  return null;
+                })()}
+                {locError && (
+                  <p role="alert" className="mt-2 rounded-xl bg-[#fdeceb] px-3 py-2 text-sm font-semibold text-[#8c2b12]">
+                    {locError}
+                  </p>
+                )}
+                {locNote && (
+                  <p className="mt-2 rounded-xl bg-[#e7f6ec] px-3 py-2 text-sm font-semibold text-[#14532d]">
+                    {locNote}
+                  </p>
+                )}
               </div>
 
               <div>
                 <p className="text-sm font-semibold text-[var(--text)]">
                   {L("మ్యాప్‌లో పిన్", "Pin on the map")}
                 </p>
-                <div className="relative mt-1.5 h-44 overflow-hidden rounded-2xl ring-1 ring-black/10">
-                  <FarmMap
-                    places={[
-                      {
-                        label: L("మీ పొలం", "Your farm"),
-                        lat: spot.lat,
-                        lng: spot.lng,
-                        initial: "📍",
-                      },
-                    ]}
-                    selectSignal={null}
-                    onSelect={() => {}}
-                    center={spot}
-                    zoom={16}
-                    failedText={L(
-                      "ఇక్కడ మ్యాప్ పనిచేయడం లేదు — బాణాలతో పిన్ జరపవచ్చు, లేదా GPS మళ్ళీ తీసుకోండి.",
-                      "The map isn't working here — you can still move the pin with the arrows, or re-take GPS.",
+                {coords && (
+                  <p className="mt-0.5 text-xs text-[var(--dim)]">
+                    📍{" "}
+                    {placeName.trim()
+                      ? placeName.trim()
+                      : L("పేరు ఇంకా తెలియదు", "Name not known yet")}{" "}
+                    · {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+                  </p>
+                )}
+                {coords ? (
+                  <div className="relative mt-1.5 h-44 overflow-hidden rounded-2xl ring-1 ring-black/10">
+                    <FarmMap
+                      places={[
+                        {
+                          label: L("మీ పొలం", "Your farm"),
+                          lat: coords.lat,
+                          lng: coords.lng,
+                          initial: "📍",
+                        },
+                      ]}
+                      selectSignal={null}
+                      onSelect={() => {}}
+                      center={coords}
+                      zoom={16}
+                      failedText={L(
+                        "ఇక్కడ మ్యాప్ పనిచేయడం లేదు — బాణాలతో పిన్ జరపవచ్చు, లేదా GPS మళ్ళీ తీసుకోండి.",
+                        "The map isn't working here — you can still move the pin with the arrows, or re-take GPS.",
+                      )}
+                    />
+                  </div>
+                ) : (
+                  <div className="mt-1.5 flex h-44 items-center justify-center rounded-2xl bg-[var(--surface)] px-4 text-center text-sm text-[var(--dim)] ring-1 ring-black/10">
+                    {L(
+                      "ఇంకా పిన్ లేదు — పైన మీ ఊరు వెతికి ఎంచుకోండి, లింక్ అతికించండి, లేదా GPS వాడండి. నిజమైన స్థానం లేకుండా పోస్ట్ కాదు.",
+                      "No pin yet — search and pick your place above, paste a link, or use GPS. Nothing posts without a real location.",
                     )}
-                  />
-                </div>
+                  </div>
+                )}
                 <div className="mt-2 flex items-center justify-between gap-2">
                   <p className="min-w-0 text-xs text-[var(--dim)]">
-                    {L(
-                      "పిన్ కొంచెం తప్పుగా ఉంటే బాణాలతో జరపండి (ఒక్క నొక్కుకు ~120 మీ.)",
-                      "If the pin is a little off, move it with the arrows (~120 m per tap)",
-                    )}
+                    {coords
+                      ? L(
+                          "పిన్ కొంచెం తప్పుగా ఉంటే బాణాలతో జరపండి (ఒక్క నొక్కుకు ~120 మీ.)",
+                          "If the pin is a little off, move it with the arrows (~120 m per tap)",
+                        )
+                      : L(
+                          "ముందు స్థానం పెట్టండి — అప్పుడే బాణాలతో పిన్ జరపవచ్చు.",
+                          "Set a location first — then the arrows can fine-tune the pin.",
+                        )}
                   </p>
                   <div className="grid shrink-0 grid-cols-3 gap-1" aria-label={L("పిన్ జరపండి", "Move the pin")}>
                     <span />
-                    <button type="button" onClick={() => nudgePin(NUDGE, 0)} aria-label={L("పిన్‌ను పైకి జరపండి", "Move pin up")} className={nudgeBtn}>↑</button>
+                    <button type="button" disabled={!coords} onClick={() => nudgePin(NUDGE, 0)} aria-label={L("పిన్‌ను పైకి జరపండి", "Move pin up")} className={`${nudgeBtn} disabled:opacity-40`}>↑</button>
                     <span />
-                    <button type="button" onClick={() => nudgePin(0, -NUDGE)} aria-label={L("పిన్‌ను ఎడమకు జరపండి", "Move pin left")} className={nudgeBtn}>←</button>
-                    <button type="button" onClick={() => nudgePin(-NUDGE, 0)} aria-label={L("పిన్‌ను కిందికి జరపండి", "Move pin down")} className={nudgeBtn}>↓</button>
-                    <button type="button" onClick={() => nudgePin(0, NUDGE)} aria-label={L("పిన్‌ను కుడికి జరపండి", "Move pin right")} className={nudgeBtn}>→</button>
+                    <button type="button" disabled={!coords} onClick={() => nudgePin(0, -NUDGE)} aria-label={L("పిన్‌ను ఎడమకు జరపండి", "Move pin left")} className={`${nudgeBtn} disabled:opacity-40`}>←</button>
+                    <button type="button" disabled={!coords} onClick={() => nudgePin(-NUDGE, 0)} aria-label={L("పిన్‌ను కిందికి జరపండి", "Move pin down")} className={`${nudgeBtn} disabled:opacity-40`}>↓</button>
+                    <button type="button" disabled={!coords} onClick={() => nudgePin(0, NUDGE)} aria-label={L("పిన్‌ను కుడికి జరపండి", "Move pin right")} className={`${nudgeBtn} disabled:opacity-40`}>→</button>
                   </div>
                 </div>
               </div>
 
-              <div className="flex gap-2">
+              {/* Sticky action row: while the editor is open these two
+                  buttons stay pinned ABOVE the floating bottom bar /
+                  shell toolbar with clear spacing, fully tappable —
+                  they used to sit at the very bottom edge, half-hidden
+                  behind the bar. */}
+              <div className="sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-10 -mx-1 flex gap-2 rounded-3xl bg-[var(--surface-alt)] px-1 py-2">
                 <button
                   type="button"
-                  onClick={findLocation}
-                  className="flex-1 rounded-full bg-[var(--surface)] px-4 py-2.5 text-sm font-bold text-[#14532d] shadow-sm ring-1 ring-black/10"
+                  onClick={() => findLocation(true)}
+                  className="flex-1 rounded-full bg-[var(--surface)] px-4 py-3 text-sm font-bold text-[#14532d] shadow-sm ring-1 ring-black/10"
                 >
                   {L("📍 నా GPS స్థానం మళ్ళీ తీసుకోండి", "📍 Re-take my GPS location")}
                 </button>
                 <button
                   type="button"
                   onClick={() => setEditingLoc(false)}
-                  className="flex-1 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-white shadow-sm"
+                  className="flex-1 rounded-full bg-[var(--accent)] px-4 py-3 text-sm font-extrabold text-white shadow-sm"
                 >
                   {L("అయింది ✓", "Done ✓")}
                 </button>
@@ -583,10 +1047,10 @@ export function FarmerForm({
           )}
         </div>
 
-        {!editingLoc && gps !== "ok" && gps !== "finding" && (
+        {!editingLoc && !coords && gps !== "ok" && gps !== "finding" && (
           <button
             type="button"
-            onClick={findLocation}
+            onClick={() => findLocation(true)}
             className="w-full rounded-full bg-[var(--accent)] px-4 py-3 text-base font-bold text-[var(--accent-ink)] shadow-md"
           >
             {L("📍 నా స్థానం కనుగొనండి", "📍 Find my location")}

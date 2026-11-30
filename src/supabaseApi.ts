@@ -196,7 +196,7 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   chicken: ["kodi", "murgi"],
 };
 
-function searchTerms(query: string): string[] {
+export function searchTerms(query: string): string[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const terms = new Set<string>([q]);
