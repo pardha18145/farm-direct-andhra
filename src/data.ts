@@ -150,7 +150,7 @@ export function isMarketFarm(farm: { farmerName: string }): boolean {
  * all from the same day — so the date is looked up by market, never
  * one global date applied to every market:
  * - MVP Rythu Bazaar (Visakhapatnam): @vizag_vegetables' daily rates
- *   reel list for 1 Dec 2026, loaded into Supabase on 2026-12-01.
+ *   reel list for 2 Dec 2026, loaded into Supabase on 2026-12-02.
  * - Patamata Rythu Bazaar (Vijayawada): retail list dated 24 Nov 2026
  *   (news-reported), loaded 2026-11-30. NOT 28 Nov — do not relabel.
  * A market with prices but no entry here returns null, and the UI
@@ -163,7 +163,7 @@ export const MARKET_PRICE_DATES: Array<{
   te: string;
   en: string;
 }> = [
-  { match: /\bmvp\b/i, te: "1 డిసెంబర్ 2026", en: "1 Dec 2026" },
+  { match: /\bmvp\b/i, te: "2 డిసెంబర్ 2026", en: "2 Dec 2026" },
   { match: /patamata/i, te: "24 నవంబర్ 2026", en: "24 Nov 2026" },
 ];
 
