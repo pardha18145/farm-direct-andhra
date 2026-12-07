@@ -163,7 +163,7 @@ export const MARKET_PRICE_DATES: Array<{
   te: string;
   en: string;
 }> = [
-  { match: /\bmvp\b/i, te: "6 డిసెంబర్ 2026", en: "6 Dec 2026" },
+  { match: /\bmvp\b/i, te: "7 డిసెంబర్ 2026", en: "7 Dec 2026" },
   { match: /patamata/i, te: "24 నవంబర్ 2026", en: "24 Nov 2026" },
 ];
 
