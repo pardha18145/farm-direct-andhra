@@ -25,17 +25,20 @@ import { FarmMap, type MapFarmPlace } from "./MapView";
 import { FarmerForm, AddListingForm } from "./FarmerForm";
 import {
   PRODUCTS,
+  farmCity,
   formatDistance,
   haversineKm,
-  isHiddenMarketFarm,
+  isHyderabadMarketFarm,
   isMarketFarm,
   marketPriceDate,
   marketPriceDateIso,
+  marketPriceSource,
   postedLabel,
   productEmoji,
   timeAgo,
   unitLabel,
   unitPer,
+  type CitySide,
   type Unit,
 } from "./data";
 import { useLang, LangToggle, type Lang } from "./i18n";
@@ -1831,7 +1834,7 @@ function HomeView({
 
   const query = useQuery({
     queryKey: ["listings", { search }],
-    queryFn: () => listListings({ search, limit: 100 }),
+    queryFn: () => listListings({ search, limit: 300 }),
     // Paint instantly from the browser cache on open (see readHomeCache);
     // updatedAt 0 marks it stale so Supabase refreshes in the background
     // and the pins update silently — never a full-screen swap.
@@ -1854,7 +1857,7 @@ function HomeView({
   // from one fetch.
   const boardQuery = useQuery({
     queryKey: ["listings", { search: "" }],
-    queryFn: () => listListings({ search: "", limit: 100 }),
+    queryFn: () => listListings({ search: "", limit: 300 }),
     initialData: () => readHomeCache(""),
     initialDataUpdatedAt: 0,
   });
@@ -1900,11 +1903,11 @@ function HomeView({
   } | null>(null);
 
   const listings = useMemo(
-    // Hidden markets (Hyderabad, dormant in Supabase) never reach
-    // the cards, the comparison or the map — this also covers the
-    // cached home data painted before the fresh fetch lands.
-    () =>
-      (query.data?.listings ?? []).filter((l) => !isHiddenMarketFarm(l.farm)),
+    // Both cities reach the cards, the comparison and the map —
+    // Hyderabad is a section on the same page now, not a hidden
+    // city (see farmCity in data.ts); the two cities' prices are
+    // never compared with each other (retail vs Agmarknet modal).
+    () => query.data?.listings ?? [],
     [query.data],
   );
   const today = query.data?.today ?? "";
@@ -1931,10 +1934,10 @@ function HomeView({
     // count and a spot in the map framing. A farm posted without a
     // location stays in the crop lists (its cards carry its village
     // text) but is never placed on the map at a made-up point.
-    // Hidden markets (Hyderabad) never get a pin either.
+    // Hyderabad's markets get pins like every other market.
     return base.filter(
       (f): f is Farm & { lat: number; lng: number } =>
-        !isHiddenMarketFarm(f) && farmCoords(f) !== null,
+        farmCoords(f) !== null,
     );
   }, [query.data, listingFarms]);
 
@@ -1967,9 +1970,6 @@ function HomeView({
     const byFarm = new Map<string, { farm: Farm; items: Listing[] }>();
     for (const l of all) {
       if (!isMarketFarm(l.farm)) continue;
-      // Hidden markets (Hyderabad, dormant in Supabase) never appear
-      // in the bazaar rows either.
-      if (isHiddenMarketFarm(l.farm)) continue;
       const entry = byFarm.get(l.farm.id);
       if (entry) entry.items.push(l);
       else byFarm.set(l.farm.id, { farm: l.farm, items: [l] });
@@ -2024,9 +2024,9 @@ function HomeView({
   /**
    * PRICE COMPARISON for the searched crop (user-approved): while a
    * crop search is active — typed in EN / TE / transliteration, or a
-   * crop pill tapped — the sheet stops being two sections and becomes
-   * one comparison: every place selling that crop, markets AND
-   * individual farmers together, cheapest first.
+   * crop pill tapped — the sheet stops being sections and becomes
+   * one comparison per product+unit+CITY: every place selling that
+   * crop, markets AND individual farmers together, cheapest first.
    *
    * Built from the SAME filtered listings the cards/pins already show
    * (no second copy of the prices), narrowed to listings whose
@@ -2034,12 +2034,32 @@ function HomeView({
    * names, and a place search must not turn the sheet into a
    * "comparison" of everything that one place sells. Sold-out rows
    * are out (that place is not selling the crop right now). Rows are
-   * grouped by product + unit and only ever compared INSIDE a group:
-   * a per-kg price is never compared with a per-piece price. One row
-   * per place — a farm listing the same crop twice compares at its
-   * cheapest offer. Null when no crop is selected, and the sheet
-   * falls back to the farmers + bazaars sections.
+   * grouped by product + unit + CITY and only ever compared INSIDE a
+   * group: a per-kg price is never compared with a per-piece price,
+   * and a Vizag RETAIL price is never compared with a Hyderabad
+   * Agmarknet MODAL price — those are two different kinds of price,
+   * so each city gets its own card, its own "Cheapest" badge and its
+   * own gap. One row per place — a farm listing the same crop twice
+   * compares at its cheapest offer. Null when no crop is selected,
+   * and the sheet falls back to the farmers + bazaars sections.
+   * Cards are ordered nearest city first (see nearestCity).
    */
+  /**
+   * Which city the viewer is nearest to, for ordering the two city
+   * sections (and the comparison cards): "hyderabad" only when the
+   * viewer is within 60 km of a Hyderabad market; otherwise the
+   * Vizag/AP side — including denied / far-away viewers, who get
+   * Vizag first by default.
+   */
+  const nearestCity: CitySide = useMemo(() => {
+    if (!buyerPos) return "vizag";
+    for (const f of farms) {
+      if (!isHyderabadMarketFarm(f)) continue;
+      const d = distanceFrom(buyerPos, f);
+      if (d !== null && d <= 60) return "hyderabad";
+    }
+    return "vizag";
+  }, [buyerPos, farms]);
   /**
    * The price-list date of one listing as YYYY-MM-DD (Asia/Kolkata),
    * for comparing whether two prices are from the same day. A market
@@ -2071,13 +2091,19 @@ function HomeView({
     if (cropListings.length === 0) return null;
     const groups = new Map<
       string,
-      { rep: Listing; unit: Unit; rows: Listing[] }
+      { rep: Listing; unit: Unit; city: CitySide; rows: Listing[] }
     >();
     for (const l of cropListings) {
-      const key = `${l.productEn.trim().toLowerCase()}|${l.unit}`;
+      // Grouped by product + unit + CITY: a Vizag retail price is
+      // never compared with a Hyderabad Agmarknet modal price, even
+      // when the dates match — a ₹17 modal tomato against a ₹26
+      // retail tomato is not a ₹9 saving, it is two different kinds
+      // of price. Each city gets its own comparison card.
+      const city = farmCity(l.farm);
+      const key = `${l.productEn.trim().toLowerCase()}|${l.unit}|${city}`;
       const g = groups.get(key);
       if (g) g.rows.push(l);
-      else groups.set(key, { rep: l, unit: l.unit as Unit, rows: [l] });
+      else groups.set(key, { rep: l, unit: l.unit as Unit, city, rows: [l] });
     }
     return [...groups.values()]
       .map((g) => {
@@ -2101,10 +2127,15 @@ function HomeView({
         const sameDate =
           keys.length > 0 &&
           keys.every((k) => k !== null && k === keys[0]);
-        return { rep: g.rep, unit: g.unit, rows, cheapest: rows[0]?.priceInr ?? 0, sameDate };
+        return { rep: g.rep, unit: g.unit, city: g.city, rows, cheapest: rows[0]?.priceInr ?? 0, sameDate };
       })
-      .sort((a, b) => b.rows.length - a.rows.length);
-  }, [search, listings]);
+      .sort((a, b) => {
+        // The viewer's nearest city first, then the most places.
+        const ac = a.city === nearestCity ? 0 : 1;
+        const bc = b.city === nearestCity ? 0 : 1;
+        return ac - bc || b.rows.length - a.rows.length;
+      });
+  }, [search, listings, nearestCity]);
 
   /**
    * Default map framing. With no location the map opens ON the places
@@ -2899,19 +2930,21 @@ function HomeView({
   );
 
   /**
-   * The sheet's two sections (user-approved split, price board now
+   * The sheet's sections (user-approved split, price board now
    * MERGED into the bazaars): INDIVIDUAL FARMERS on top, with the
-   * full listing cards they have today; RYTHU BAZAARS below as
-   * compact rows under a plain section title — there is no separate
-   * price board any more. Each bazaar row is its OWN collapsible
-   * (accordion: one market open at a time, choice remembered for the
-   * session via expandedBazaarMemory): expanded, it shows that
-   * market's actual prices inline — first 4, "See all prices (N) →"
-   * for the rest — with the market's own price date and a "See on
-   * map" button; a market with no prices expands to the "be the
-   * first to post" strip plus Call/WhatsApp. A row's badge, date and
-   * prices all come from the same unfiltered bazaar listings data,
-   * so a market can never wear another market's prices or date.
+   * full listing cards they have today; then TWO city bazaar
+   * sections — RYTHU BAZAARS — VISAKHAPATNAM and RYTHU BAZAARS —
+   * HYDERABAD — on the same scroll, nearest city first (see
+   * nearestCity), no switch, nothing hidden. Each bazaar row is
+   * its OWN collapsible (accordion: one market open at a time,
+   * choice remembered for the session via expandedBazaarMemory):
+   * expanded, it shows that market's actual prices inline — first
+   * 4, "See all prices (N) →" for the rest — with the market's
+   * own price date and a "See on map" button; a market with no
+   * prices expands to the "be the first to post" strip plus
+   * Call/WhatsApp. A row's badge, date and prices all come from
+   * the same unfiltered bazaar listings data, so a market can
+   * never wear another market's prices or date.
    */
   const individualFarms = farms.filter((f) => !isMarketFarm(f));
   const marketFarms = farms.filter(isMarketFarm);
@@ -2930,12 +2963,20 @@ function HomeView({
     return [...list].sort((a, b) => dist(a) - dist(b));
   };
   const orderedIndividualFarms = nearestFirst(individualFarms);
-  const orderedMarketFarms = nearestFirst(marketFarms);
   const boardByFarm = new Map(boardMarkets.map((m) => [m.farm.id, m]));
-  const bazaarsWithPrices = marketFarms.filter((f) =>
-    boardByFarm.has(f.id),
-  ).length;
-  const bazaarsWithoutPrices = marketFarms.length - bazaarsWithPrices;
+  /**
+   * The two city sides of the bazaar list (2026-12-09): Vizag/AP
+   * markets and Hyderabad's four markets render as TWO sections on
+   * the same scroll — no city switch, no hiding — ordered by the
+   * viewer's location (nearestCity): near Hyderabad, the Hyderabad
+   * section comes first; everywhere else (including denied / far
+   * away), Vizag first. Within each section the rows stay
+   * nearest-first when the viewer is located.
+   */
+  const vizagMarkets = marketFarms.filter((f) => farmCity(f) === "vizag");
+  const hydMarkets = marketFarms.filter((f) => farmCity(f) === "hyderabad");
+  const orderedVizagMarkets = nearestFirst(vizagMarkets);
+  const orderedHydMarkets = nearestFirst(hydMarkets);
 
   const farmersSection = individualFarms.length > 0 && (
     <section aria-label={L("వ్యక్తిగత రైతులు", "Individual farmers")}>
@@ -2970,9 +3011,28 @@ function HomeView({
     </section>
   );
 
-  const bazaarsSection = marketFarms.length > 0 && (
+  /**
+   * One city's bazaar section — same rows, same accordion, only the
+   * heading and the price-type note differ. The Vizag side lists
+   * RETAIL prices (refreshed daily from @vizag_vegetables); the
+   * Hyderabad side lists Agmarknet MODAL prices dated 9 Dec 2026,
+   * and the section says so in plain words — including that they
+   * are NOT today's prices — because the daily cron still covers
+   * Vizag only and Hyderabad goes stale until a refresh source is
+   * added. Each row still carries its own price date too.
+   */
+  const bazaarSection = (city: CitySide, list: Farm[]) => {
+    if (list.length === 0) return null;
+    const withPrices = list.filter((f) => boardByFarm.has(f.id)).length;
+    const withoutPrices = list.length - withPrices;
+    const isHyd = city === "hyderabad";
+    return (
     <section
-      aria-label={L("రైతు బజార్లు", "Rythu Bazaars")}
+      aria-label={
+        isHyd
+          ? L("రైతు బజార్లు — హైదరాబాద్", "Rythu Bazaars — Hyderabad")
+          : L("రైతు బజార్లు — విశాఖపట్నం", "Rythu Bazaars — Visakhapatnam")
+      }
       className="mt-3 rounded-3xl bg-[var(--surface)] p-3.5 shadow-sm ring-1 ring-black/5"
     >
       {/* Plain section title — NOT a collapsible any more. The
@@ -2980,19 +3040,34 @@ function HomeView({
           names the section, counts the markets and tells the buyer
           how to see a market's prices. */}
       <h3 className="font-display text-[16px] font-extrabold leading-tight text-[var(--text)]">
-        🏪 {L("రైతు బజార్లు", "Rythu Bazaars")}
+        🏪{" "}
+        {isHyd
+          ? L("రైతు బజార్లు — హైదరాబాద్", "Rythu Bazaars — Hyderabad")
+          : L("రైతు బజార్లు — విశాఖపట్నం", "Rythu Bazaars — Visakhapatnam")}
         <span className="ml-1.5 text-sm font-semibold text-[var(--dim)]">
-          · {marketFarms.length}
+          · {list.length}
         </span>
       </h3>
       <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
         {L(
-          `ధరలు చూడటానికి మార్కెట్‌ను నొక్కండి · ${bazaarsWithPrices} చోట్ల ధరలు ఉన్నాయి · ${bazaarsWithoutPrices} చోట్ల ధరలు ఇంకా లేవు${nearMe && buyerPos ? " · దగ్గరవి ముందు" : ""}`,
-          `Tap a market to see its prices · ${bazaarsWithPrices} with prices · ${bazaarsWithoutPrices} without prices yet${nearMe && buyerPos ? " · nearest first" : ""}`,
+          `ధరలు చూడటానికి మార్కెట్‌ను నొక్కండి · ${withPrices} చోట్ల ధరలు ఉన్నాయి · ${withoutPrices} చోట్ల ధరలు ఇంకా లేవు${nearMe && buyerPos ? " · దగ్గరవి ముందు" : ""}`,
+          `Tap a market to see its prices · ${withPrices} with prices · ${withoutPrices} without prices yet${nearMe && buyerPos ? " · nearest first" : ""}`,
         )}
       </p>
+      {/* Hyderabad: say plainly what these prices are and how old
+          they are — Agmarknet modal prices from 9 Dec 2026, NOT
+          today's prices — so nobody mistakes a stale modal list
+          for a fresh retail board. */}
+      {isHyd && (
+        <p className="mt-1.5 rounded-xl bg-[#fff7e0] px-3 py-2 text-xs font-bold leading-snug text-[#6b4e00] ring-1 ring-[#b7791f]/40">
+          {L(
+            "⚠️ ఆగ్మార్క్‌నెట్ మోడల్ ధరలు · 9 డిసెంబర్ 2026 తేదీవి — ఇవి ఈరోజు ధరలు కావు",
+            "⚠️ Agmarknet modal prices · dated 9 Dec 2026 — these are not today's prices",
+          )}
+        </p>
+      )}
       <div ref={bazaarRef} className="mt-1.5">
-        {orderedMarketFarms.map((f) => {
+        {list.map((f) => {
           const entry = boardByFarm.get(f.id);
           const rowDate = entry ? boardDateFor(entry) : null;
           // Distance from the viewer, when the viewer is located —
@@ -3239,14 +3314,21 @@ function HomeView({
         })}
       </div>
     </section>
-  );
+    );
+  };
+
+  const vizagBazaarsSection = bazaarSection("vizag", orderedVizagMarkets);
+  const hydBazaarsSection = bazaarSection("hyderabad", orderedHydMarkets);
 
   /**
    * The comparison view (see the `comparison` memo): rendered INSTEAD
    * of the farmers + bazaars sections while a crop is selected. One
-   * white card per product+unit group: a header naming the crop in
-   * both languages, its unit and how many places sell it; then one
-   * row per place, cheapest first — place name + village/district,
+   * white card per product+unit+CITY group: a header naming the crop in
+   * both languages, its unit, its city and price type (Vizag side =
+   * RETAIL prices, Hyderabad side = Agmarknet MODAL prices — the two
+   * are never in one card, so no cross-city "Cheapest" or gap can
+   * ever appear), and how many places sell it; then one row per place,
+   * cheapest first — place name + village/district,
    * that place's price big, its OWN price date (a market's recorded
    * list date — MVP 9 Dec 2026, Patamata 24 Nov 2026 — or the day
    * the listing was posted; never another place's date, never
@@ -3269,7 +3351,7 @@ function HomeView({
     <div ref={bazaarRef} className="mt-2 flex flex-col gap-3">
       {comparison.map((g) => (
         <section
-          key={`${g.rep.productEn}|${g.unit}`}
+          key={`${g.rep.productEn}|${g.unit}|${g.city}`}
           aria-label={L(
             `${productName(g.rep, "te")} ధరల పోలిక`,
             `${g.rep.productEn} price comparison`,
@@ -3285,6 +3367,13 @@ function HomeView({
           </h3>
           <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
             {unitLabel(g.unit, lang)}
+            {" · "}
+            {g.city === "hyderabad"
+              ? L(
+                  "హైదరాబాద్ · ఆగ్మార్క్‌నెట్ మోడల్ ధరలు",
+                  "Hyderabad · Agmarknet modal prices",
+                )
+              : L("రిటైల్ ధరలు", "Retail prices")}
             {" · "}
             {L(
               `${g.rows.length} చోట్లు అమ్ముతున్నాయి`,
@@ -3711,24 +3800,39 @@ function HomeView({
                 {locMsg}
               </p>
             )}
-            {/* Sheet content. With NO crop selected: the two
-                sections — individual farmers' full cards first, then
-                the Rythu Bazaars rows, each row expanding in place
+            {/* Sheet content. With NO crop selected: the sections —
+                individual farmers' full cards first, then the two
+                city bazaar sections (Visakhapatnam and Hyderabad,
+                nearest city first), each row expanding in place
                 to show that market's own prices (the old standalone
                 price board is gone; its prices live in these rows
                 now). While a crop IS selected (search or pill), the
-                price COMPARISON replaces both sections: every place
-                selling that crop, farmers and markets together,
-                cheapest first. Clearing the search ("See all ✕"
-                above) returns to the two sections. Every pin still
-                scrolls to a card/row that belongs to that exact
-                place (scrollToFarm looks in both). */}
+                price COMPARISON replaces the sections: one card per
+                product+unit+CITY, cheapest first within each city.
+                Clearing the search ("See all ✕" above) returns to
+                the sections. Every pin still scrolls to a card/row
+                that belongs to that exact place (scrollToFarm looks
+                in both). */}
             {comparison ? (
               comparisonSection
             ) : (
               <>
                 {farmersSection}
-                {bazaarsSection}
+                {/* Two city sections on the same scroll, nearest
+                    city first (nearestCity): near Hyderabad the
+                    Hyderabad section comes first, everywhere else
+                    Vizag first. No switch, nothing hidden. */}
+                {nearestCity === "hyderabad" ? (
+                  <>
+                    {hydBazaarsSection}
+                    {vizagBazaarsSection}
+                  </>
+                ) : (
+                  <>
+                    {vizagBazaarsSection}
+                    {hydBazaarsSection}
+                  </>
+                )}
               </>
             )}
               </div>
@@ -4077,6 +4181,17 @@ function FarmDetailView({
                   ) : (
                     <NoPricesBadge />
                   ))}
+                {/* Hyderabad market pages say what their prices are:
+                    Agmarknet modal prices dated 9 Dec 2026, not
+                    today's retail prices — the same note as the
+                    Hyderabad section on the home sheet. */}
+                {isMarketFarm(farm) && marketPriceSource(farm, lang) && (
+                  <span className="inline-block rounded-full bg-[#fff7e0] px-3 py-1 text-xs font-bold text-[#6b4e00] shadow ring-1 ring-[#b7791f]/40">
+                    {marketPriceSource(farm, lang)}
+                    {" · "}
+                    {marketPriceDate(farm, lang) ?? ""}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -4532,7 +4647,7 @@ function TabShell({ title, sub, children }: { title: string; sub?: string; child
 
 function GoodsTabView({ goFarm, onShowOnMap }: { goFarm: (id: string) => void; onShowOnMap: (farmId: string) => void }) {
   const { L } = useLang();
-  const query = useQuery({ queryKey: ["listings", { search: "" }], queryFn: () => listListings({ search: "", limit: 100 }) });
+  const query = useQuery({ queryKey: ["listings", { search: "" }], queryFn: () => listListings({ search: "", limit: 300 }) });
   const listings = query.data?.listings ?? [];
   const today = query.data?.today ?? "";
   return (
@@ -4564,7 +4679,7 @@ function FarmdexTabView({ onPick }: { onPick: (productTe: string) => void }) {
 
 function AccountTabView({ goSell, goFarm, goAdd }: { goSell: () => void; goFarm: (id: string) => void; goAdd: (id: string, name: string) => void }) {
   const { lang, L } = useLang();
-  const query = useQuery({ queryKey: ["listings", { search: "" }], queryFn: () => listListings({ search: "", limit: 100 }) });
+  const query = useQuery({ queryKey: ["listings", { search: "" }], queryFn: () => listListings({ search: "", limit: 300 }) });
   const farms = useMemo(() => { const seen = new Map<string, Farm>(); for (const l of query.data?.listings ?? []) if (!seen.has(l.farm.id)) seen.set(l.farm.id, l.farm); return [...seen.values()]; }, [query.data]);
   const countFor = (farmId: string) => (query.data?.listings ?? []).filter((l) => l.farm.id === farmId).length;
   return (

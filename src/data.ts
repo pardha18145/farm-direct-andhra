@@ -136,19 +136,65 @@ export const UNIT_PER_EN: Record<Unit, string> = {
 export type Lang = "te" | "en";
 
 /**
- * Markets HIDDEN from the app (rows stay in Supabase, dormant).
- * Hyderabad's four Rythu Bazars (Falaknuma, Mehdipatnam, Erragadda,
- * Saroornagar) were added 2026-12-09 with Agmarknet modal prices and
- * a city switch — then removed the same day because the extra tab
- * confused people. Their farm/listing rows were NOT deleted, so the
- * city can come back later; until then no Hyderabad place or price
- * may reach the UI. Matched by loaded name (same pattern as
- * MARKET_PRICE_DATES below); everything else shows.
+ * Which CITY a place belongs to — "hyderabad" or "vizag" (the
+ * Visakhapatnam / Andhra Pradesh side). Hyderabad's four Rythu
+ * Bazars (Falaknuma, Mehdipatnam, Erragadda, Saroornagar) were
+ * added 2026-12-09 with Agmarknet modal prices and a city switch,
+ * then hidden the same day because the extra tab confused people.
+ * They came back 2026-12-09 as location-ordered SECTIONS on the
+ * same page (no switch, no hiding): the section order follows the
+ * viewer's location, nearest city first. A market is Hyderabad by
+ * name; any other place counts as Hyderabad only when its real
+ * coordinates sit within 60 km of Hyderabad centre (an individual
+ * farmer near Hyderabad belongs there too); everything else is the
+ * Vizag/AP side. The two sides are NEVER compared as prices —
+ * Vizag lists are RETAIL, Hyderabad lists are Agmarknet MODAL
+ * (see marketPriceSource) — so the city also splits every price
+ * comparison group.
  */
-const HIDDEN_MARKET_NAMES = /falaknuma|mehdipatnam|erragadda|saroornagar/i;
+const HYDERABAD_MARKET_NAMES = /falaknuma|mehdipatnam|erragadda|saroornagar/i;
 
-export function isHiddenMarketFarm(farm: { farmerName: string }): boolean {
-  return HIDDEN_MARKET_NAMES.test(farm.farmerName);
+export const HYDERABAD_CENTRE = { lat: 17.385, lng: 78.4867 };
+const HYDERABAD_NEAR_KM = 60;
+
+export function isHyderabadMarketFarm(farm: { farmerName: string }): boolean {
+  return HYDERABAD_MARKET_NAMES.test(farm.farmerName);
+}
+
+export type CitySide = "hyderabad" | "vizag";
+
+export function farmCity(farm: {
+  farmerName: string;
+  lat: number | null;
+  lng: number | null;
+}): CitySide {
+  if (isHyderabadMarketFarm(farm)) return "hyderabad";
+  if (farm.lat !== null && farm.lng !== null) {
+    if (
+      haversineKm({ lat: farm.lat, lng: farm.lng }, HYDERABAD_CENTRE) <=
+      HYDERABAD_NEAR_KM
+    )
+      return "hyderabad";
+  }
+  return "vizag";
+}
+
+/**
+ * Where a market's prices come from. Hyderabad's four markets list
+ * Agmarknet MODAL prices (the single official daily price the
+ * market committee fixes — most-traded price, not a shop's retail
+ * price). Everywhere else lists RETAIL prices (what a buyer pays at
+ * the stall / farm). The two must never be compared against each
+ * other, even on the same date. Returns null for retail places.
+ */
+export function marketPriceSource(
+  farm: { farmerName: string },
+  lang: Lang,
+): string | null {
+  if (!isHyderabadMarketFarm(farm)) return null;
+  return lang === "en"
+    ? "Agmarknet modal prices"
+    : "ఆగ్మార్క్‌నెట్ మోడల్ ధరలు";
 }
 
 /**
@@ -169,9 +215,11 @@ export function isMarketFarm(farm: { farmerName: string }): boolean {
  *   reel list for 5 Dec 2026, loaded into Supabase on 2026-12-05.
  * - Patamata Rythu Bazaar (Vijayawada): retail list dated 24 Nov 2026
  *   (news-reported), loaded 2026-11-30. NOT 28 Nov — do not relabel.
- * (Hyderabad's four markets were removed from the app 2026-12-09 —
- * their date entries were dropped with them; the rows stay dormant
- * in Supabase. If the city ever comes back, its dates go here again.)
+ * - Hyderabad's four Rythu Bazars (Falaknuma, Mehdipatnam, Erragadda,
+ *   Saroornagar): Agmarknet modal list dated 9 Dec 2026, loaded
+ *   2026-12-09. These are MODAL prices, not retail — never compare
+ *   them against a Vizag retail price, even though the date matches
+ *   MVP's (see farmCity / marketPriceSource).
  * A market with prices but no entry here returns null, and the UI
  * falls back to the listing's own posted date instead of inventing
  * one. Market prices go stale daily; the date is the price list's
@@ -186,6 +234,10 @@ export const MARKET_PRICE_DATES: Array<{
 }> = [
   { match: /\bmvp\b/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026", iso: "2026-12-09" },
   { match: /patamata/i, te: "24 నవంబర్ 2026", en: "24 Nov 2026", iso: "2026-11-24" },
+  { match: /falaknuma/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026", iso: "2026-12-09" },
+  { match: /mehdipatnam/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026", iso: "2026-12-09" },
+  { match: /erragadda/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026", iso: "2026-12-09" },
+  { match: /saroornagar/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026", iso: "2026-12-09" },
 ];
 
 /** The price-list date for one market as YYYY-MM-DD, or null. */
