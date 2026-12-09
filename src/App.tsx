@@ -7,6 +7,15 @@ import {
   farmCoords,
   recordVisitAndGetTotal,
   searchTerms,
+  submitPriceCorrection,
+  getCorrectionSummary,
+  correctionReviewUrl,
+  correctionFallbackUrl,
+  compressBoardPhoto,
+  CORRECTION_THRESHOLD,
+  type CorrectionSummary,
+  type CorrectionSummaryEntry,
+  type PhotoInput,
   type Listing,
   type Farm,
   type ListingsResponse,
@@ -21,6 +30,7 @@ import {
   isHiddenMarketFarm,
   isMarketFarm,
   marketPriceDate,
+  marketPriceDateIso,
   postedLabel,
   productEmoji,
   timeAgo,
@@ -734,6 +744,496 @@ function AvailabilityBadge({ listing, today }: { listing: Listing; today: string
 }
 
 /**
+ * Freshness badge for a price row: WHEN this price was checked.
+ * A market's freshness comes from its recorded price-list date
+ * (marketPriceDateIso — MVP's list is dated, never "today" for a
+ * stale list); an individual farmer's listing uses its own posted
+ * day. Plus the buyer-corrected mark: when the admin verified a
+ * crowd-reported price and applied it by hand, the row carries a
+ * small "buyer-corrected" pill with the date (listings.
+ * corrected_by_buyers / corrected_at in Supabase — read-only here).
+ */
+function CheckedBadge({ listing, today }: { listing: Listing; today: string }) {
+  const { L } = useLang();
+  const iso = isMarketFarm(listing.farm)
+    ? marketPriceDateIso(listing.farm)
+    : null;
+  // Day difference in Asia/Kolkata calendar days, from YYYY-MM-DD.
+  const dayDiff = (a: string, b: string) => {
+    const pa = new Date(`${a}T00:00:00+05:30`).getTime();
+    const pb = new Date(`${b}T00:00:00+05:30`).getTime();
+    if (!Number.isFinite(pa) || !Number.isFinite(pb)) return null;
+    return Math.round((pb - pa) / 86_400_000);
+  };
+  let checked: string | null = null;
+  if (iso && today) {
+    const d = dayDiff(iso, today);
+    if (d === 0) checked = L("✓ ఈరోజు చూశారు", "✓ checked today");
+    else if (d === 1) checked = L("✓ నిన్న చూశారు", "✓ checked yesterday");
+    else if (d !== null && d > 1)
+      checked = L(
+        `✓ ${marketPriceDate(listing.farm, "te")} చూశారు`,
+        `✓ checked ${marketPriceDate(listing.farm, "en")}`,
+      );
+  } else if (listing.createdAt && today) {
+    const postedDay = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(listing.createdAt));
+    const d = dayDiff(postedDay, today);
+    if (d === 0) checked = L("✓ ఈరోజు చూశారు", "✓ checked today");
+    else if (d === 1) checked = L("✓ నిన్న చూశారు", "✓ checked yesterday");
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-1.5">
+      {checked && (
+        <span className="shrink-0 rounded-full bg-[#e8f5e9] px-2 py-0.5 text-[11px] font-extrabold text-[#14532d] ring-1 ring-[#14532d]/25">
+          {checked}
+        </span>
+      )}
+      {listing.buyerCorrected && (
+        <span
+          className="shrink-0 rounded-full bg-[#fff7e0] px-2 py-0.5 text-[11px] font-extrabold text-[#6b4e00] ring-1 ring-[#b7791f]/40"
+          title={L(
+            "కొనుగోలుదారులు చెప్పిన ధరను నిర్వాహకుడు సరిచూసి మార్చారు",
+            "Buyers reported this price and the admin verified and applied it",
+          )}
+        >
+          {L("👥 కొనుగోలుదారులు సరిచేశారు", "👥 buyer-corrected")}
+          {listing.buyerCorrectedAt
+            ? ` · ${dayLabel(listing.buyerCorrectedAt)}`
+            : ""}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * "Ready for review" flag on a price row: 3 different buyers already
+ * agree on the same corrected price for this listing, so the admin
+ * still has to verify it — the note is visible to everyone (including
+ * the admin browsing the app), and the correction sheet offers the
+ * WhatsApp review message when the threshold is hit. Never changes
+ * the price by itself.
+ */
+function CorrectionReadyNote({ entry }: { entry: CorrectionSummaryEntry | undefined }) {
+  const { L } = useLang();
+  if (!entry?.ready) return null;
+  return (
+    <span className="shrink-0 rounded-full bg-[#fff7e0] px-2 py-0.5 text-[11px] font-extrabold text-[#6b4e00] ring-1 ring-[#b7791f]/40">
+      {L(
+        `⚑ ${entry.reporterCount} నివేదికలు — సమీక్షకు సిద్ధంగా ఉంది`,
+        `⚑ ${entry.reporterCount} reports — ready for review`,
+      )}
+    </span>
+  );
+}
+
+/**
+ * "Wrong price?" — the crowd-correction entry point on EVERY price
+ * row (listing cards, bazaar rows, comparison rows, farm page).
+ * The button owns its own CorrectionSheet (open state lives here),
+ * so no parent has to thread sheet state through cards — any row can
+ * drop this in with just the listing. Tapping opens the sheet; it
+ * never changes a price on its own.
+ */
+function WrongPriceButton({
+  listing,
+  correction,
+  onSubmitted,
+}: {
+  listing: Listing;
+  correction?: CorrectionSummaryEntry;
+  onSubmitted?: () => void;
+}) {
+  const { L } = useLang();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen(true);
+        }}
+        aria-label={L(
+          `${productName(listing, "te")} ధర తప్పు అయితే సరిచేయండి`,
+          `Report a wrong price for ${listing.productEn}`,
+        )}
+        className="shrink-0 text-xs font-bold text-[var(--accent)] underline underline-offset-2"
+      >
+        {L("ధర తప్పా?", "Wrong price?")}
+      </button>
+      {open && (
+        <CorrectionSheet
+          listing={listing}
+          entry={correction}
+          onClose={() => setOpen(false)}
+          onSubmitted={onSubmitted}
+        />
+      )}
+    </>
+  );
+}
+
+/**
+ * The correction sheet from the approved mockup (2026-12-09): crop +
+ * market, the listed price, a big price input in the listing's own
+ * unit, an optional market-board photo, the "3 people must report
+ * the same price before we review it" note, and the green "Send
+ * correction" button. Footer: "Corrections are checked before the
+ * board changes."
+ *
+ * One report changes NOTHING: the correction is stored in public.
+ * price_corrections with status 'pending', and only a group that
+ * reaches the threshold is flagged ready for review (see
+ * getCorrectionSummary). When the submit makes the group reach the
+ * threshold, the sent state shows the green "ready for review" panel
+ * with the WhatsApp message to the admin — the admin verifies and
+ * applies the change by hand in Supabase. No price is ever
+ * auto-changed here.
+ */
+function CorrectionSheet({
+  listing,
+  entry,
+  onClose,
+  onSubmitted,
+}: {
+  listing: Listing;
+  entry?: CorrectionSummaryEntry;
+  onClose: () => void;
+  onSubmitted?: () => void;
+}) {
+  const { lang, L } = useLang();
+  const [priceText, setPriceText] = useState("");
+  const [photo, setPhoto] = useState<PhotoInput | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [phase, setPhase] = useState<
+    "form" | "sending" | "sent" | "table-missing"
+  >("form");
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [result, setResult] = useState<{
+    ready: boolean;
+    entry: CorrectionSummaryEntry | null;
+  } | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const reportedPrice = Number(priceText);
+  const priceValid =
+    Number.isFinite(reportedPrice) && reportedPrice > 0 && reportedPrice <= 100000;
+
+  const pickPhoto = async (file: File | undefined) => {
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      const compressed = await compressBoardPhoto(file);
+      setPhoto(compressed);
+      setPhotoPreview(URL.createObjectURL(file));
+    } catch {
+      setSendError(
+        L("ఫోటో చదవడం కాలేదు — ఫోటో లేకుండా పంపవచ్చు.", "Couldn't read that photo — you can still send without one."),
+      );
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const send = async () => {
+    if (!priceValid || phase === "sending") return;
+    setPhase("sending");
+    setSendError(null);
+    try {
+      const res = await submitPriceCorrection({
+        listingId: listing.id,
+        farmId: listing.farm.id,
+        cropEn: listing.productEn,
+        reportedPrice,
+        photo,
+      });
+      setResult(res);
+      setPhase("sent");
+      onSubmitted?.();
+    } catch (e) {
+      if (e instanceof Error && e.message === "CORRECTIONS_TABLE_MISSING") {
+        // The table isn't live yet (setup SQL §3c not run): don't
+        // fail the buyer — offer the WhatsApp fallback instead.
+        setPhase("table-missing");
+      } else {
+        setSendError(
+          L(
+            "పంపడం కాలేదు — నెట్ చూసి మళ్ళీ ప్రయత్నించండి.",
+            "Couldn't send — check your connection and try again.",
+          ),
+        );
+        setPhase("form");
+      }
+    }
+  };
+
+  const readyEntry = result?.entry ?? entry ?? null;
+  const readyCount = result?.entry?.reporterCount ?? entry?.reporterCount ?? 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-end justify-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label={L("ధర సరిచేయండి", "Correct this price")}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        aria-label={L("మూసివేయండి", "Close")}
+        onClick={onClose}
+        className="absolute inset-0 bg-[#14532d]/30 backdrop-blur-[2px]"
+      />
+      <div className="relative max-h-[88dvh] w-full max-w-2xl overflow-y-auto rounded-t-[2rem] bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl ring-1 ring-black/10">
+        <div className="flex items-start justify-between gap-3">
+          <h2 className="font-display text-xl font-extrabold text-[var(--text)]">
+            {L("ధర సరిచేయండి", "Correct this price")}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={L("మూసివేయండి", "Close")}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg font-bold text-[var(--text)] ring-1 ring-black/5"
+          >
+            ✕
+          </button>
+        </div>
+        <p className="mt-1 text-sm font-bold text-[var(--text)]">
+          <span aria-hidden>{productEmoji(listing.productEn)}</span>{" "}
+          {productName(listing, lang)} • {listing.farm.farmerName}
+        </p>
+        <p className="mt-0.5 text-sm font-semibold text-[var(--dim)]">
+          {L("ఇప్పుడు ఉన్న ధర:", "Listed price now:")}{" "}
+          <span className="font-extrabold text-[#14532d]">
+            ₹{listing.priceInr.toLocaleString("en-IN")}/{unitPer(listing.unit as Unit, lang)}
+          </span>
+        </p>
+
+        {phase === "form" || phase === "sending" ? (
+          <>
+            {entry && !entry.ready && (
+              <p className="mt-3 rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-xs font-bold text-[var(--text)] ring-1 ring-black/5">
+                {L(
+                  `ఇప్పటికే ${entry.reporterCount} మంది ₹${entry.reportedPrice.toLocaleString("en-IN")} అని చెప్పారు — మీరు కూడా అదే ధర చెబితే సమీక్షకు వెళ్తుంది.`,
+                  `${entry.reporterCount} ${entry.reporterCount === 1 ? "buyer has" : "buyers have"} already reported ₹${entry.reportedPrice.toLocaleString("en-IN")} — report the same price and it goes for review.`,
+                )}
+              </p>
+            )}
+            <label
+              htmlFor="correction-price"
+              className="mt-4 block text-sm font-bold text-[var(--text)]"
+            >
+              {L(
+                `మీరు ఈరోజు చూసిన ధర (${unitLabel(listing.unit as Unit, lang)})`,
+                `Price you saw today (${unitLabel(listing.unit as Unit, lang)})`,
+              )}
+            </label>
+            <div className="mt-1.5 flex items-center gap-2 rounded-2xl bg-white px-4 py-3 ring-1 ring-[var(--border)] focus-within:ring-2 focus-within:ring-[var(--accent)]">
+              <span aria-hidden className="font-display text-2xl font-extrabold text-[var(--text)]">
+                ₹
+              </span>
+              <input
+                id="correction-price"
+                type="number"
+                inputMode="decimal"
+                min={1}
+                value={priceText}
+                onChange={(e) => setPriceText(e.target.value)}
+                placeholder={String(listing.priceInr)}
+                aria-label={L("మీరు చూసిన ధర", "Price you saw")}
+                className="font-display min-w-0 flex-1 bg-transparent text-2xl font-extrabold text-[var(--text)] outline-none"
+              />
+              <span className="text-sm font-bold text-[var(--dim)]">
+                /{unitPer(listing.unit as Unit, lang)}
+              </span>
+            </div>
+
+            <div className="mt-3">
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                aria-label={L("మార్కెట్ బోర్డు ఫోటో", "Market board photo")}
+                onChange={(e) => {
+                  void pickPhoto(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+              {photoPreview ? (
+                <div className="flex items-center gap-3 rounded-2xl bg-[var(--surface-alt)] p-2 ring-1 ring-black/5">
+                  <img
+                    src={photoPreview}
+                    alt={L("మార్కెట్ బోర్డు ఫోటో", "Market board photo")}
+                    className="h-16 w-16 shrink-0 rounded-xl object-cover"
+                  />
+                  <p className="min-w-0 flex-1 text-xs font-bold text-[var(--text)]">
+                    {L(
+                      "ఫోటో చేరింది — ఫోటో ఉన్న నివేదికకు రెట్టింపు విలువ ఉంటుంది.",
+                      "Photo attached — a report with a photo counts double.",
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhoto(null);
+                      setPhotoPreview(null);
+                    }}
+                    aria-label={L("ఫోటో తీసేయండి", "Remove photo")}
+                    className="shrink-0 rounded-full bg-white px-3 py-1.5 text-xs font-extrabold text-[var(--text)] ring-1 ring-black/10"
+                  >
+                    {L("తీసేయండి", "Remove")}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  disabled={photoBusy}
+                  className="w-full rounded-2xl border-2 border-dashed border-[var(--border)] px-4 py-3 text-left text-sm font-bold text-[var(--text)]"
+                >
+                  {photoBusy
+                    ? L("ఫోటో సిద్ధమవుతోంది…", "Preparing the photo…")
+                    : L(
+                        "📷 మార్కెట్ బోర్డు ఫోటో చేర్చండి (ఐచ్ఛికం)",
+                        "📷 Add a photo of the market board (optional)",
+                      )}
+                </button>
+              )}
+            </div>
+
+            <p className="mt-3 flex items-start gap-1.5 rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-xs font-semibold text-[var(--dim)] ring-1 ring-black/5">
+              <span aria-hidden>ⓘ</span>
+              {L(
+                `ఒకే ధరను ${CORRECTION_THRESHOLD} మంది చెబితేనే సమీక్షకు వెళ్తుంది — ఒక నివేదికతో ధర మారదు.`,
+                `It only goes for review when ${CORRECTION_THRESHOLD} people report the same price — one report never changes a price.`,
+              )}
+            </p>
+            {sendError && (
+              <p className="mt-2 text-sm font-bold text-[var(--terra)]">{sendError}</p>
+            )}
+            <button
+              type="button"
+              onClick={() => void send()}
+              disabled={!priceValid || phase === "sending"}
+              className="mt-4 w-full rounded-full bg-[var(--accent)] px-6 py-3.5 text-base font-extrabold text-white shadow-md disabled:opacity-50"
+            >
+              {phase === "sending"
+                ? L("పంపుతోంది…", "Sending…")
+                : L("సరిచేయండి — పంపండి", "Send correction")}
+            </button>
+            <p className="mt-2 text-center text-xs font-semibold text-[var(--dim)]">
+              {L(
+                "బోర్డు మారకముందే సరిచేతలను సరిచూస్తారు.",
+                "Corrections are checked before the board changes.",
+              )}
+            </p>
+          </>
+        ) : phase === "sent" ? (
+          <>
+            <div className="mt-4 rounded-2xl bg-[#e8f5e9] p-4 ring-1 ring-[#14532d]/25">
+              <p className="font-display text-lg font-extrabold text-[#14532d]">
+                {L("ధన్యవాదాలు ✓", "Thanks ✓")}
+              </p>
+              <p className="mt-1 text-sm font-semibold text-[var(--text)]">
+                {L(
+                  "మీ సరిచేత చేరింది — దాన్ని సరిచూసి, సరైనదైతే బోర్డు మారుస్తాం.",
+                  "Your correction is in — we'll check it and update the board if it's right.",
+                )}
+              </p>
+            </div>
+            {result?.ready && readyEntry && (
+              <div className="mt-3 rounded-2xl bg-[#fff7e0] p-4 ring-1 ring-[#b7791f]/40">
+                <p className="font-display text-base font-extrabold text-[#6b4e00]">
+                  {L("సమీక్షకు సిద్ధంగా ఉంది ✓", "Ready for review ✓")}
+                </p>
+                <p className="mt-1 text-sm font-semibold text-[var(--text)]">
+                  {L(
+                    `${readyCount} మంది కొనుగోలుదారులు ₹${readyEntry.reportedPrice.toLocaleString("en-IN")} అని అంగీకరించారు. నిర్వాహకుడికి WhatsApp లో పంపితే ఆయన సరిచూసి ధర మారుస్తారు.`,
+                    `${readyCount} buyers agree on ₹${readyEntry.reportedPrice.toLocaleString("en-IN")}. Send it to the admin on WhatsApp and he'll verify and update the price.`,
+                  )}
+                </p>
+                <a
+                  href={correctionReviewUrl({
+                    listing,
+                    reportedPrice: readyEntry.reportedPrice,
+                    reporterCount: readyCount,
+                    photoUrl: readyEntry.photoUrl,
+                    lang,
+                  })}
+                  target="_blank"
+                  rel="noopener"
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#25d366] px-4 py-2.5 text-sm font-extrabold text-white shadow-md"
+                >
+                  <WhatsAppGlyph size={16} color="#ffffff" />
+                  {L("నిర్వాహకుడికి WhatsApp చేయండి", "Send to admin on WhatsApp")}
+                </a>
+              </div>
+            )}
+            {!result?.ready && (
+              <p className="mt-3 text-center text-xs font-semibold text-[var(--dim)]">
+                {lang === "en"
+                  ? `${Math.max(0, CORRECTION_THRESHOLD - (readyEntry?.weight ?? 1))} more needed for review — it goes when more buyers report the same price.`
+                  : `సమీక్షకు ఇంకా ${Math.max(0, CORRECTION_THRESHOLD - (readyEntry?.weight ?? 1))} మంది కావాలి — అదే ధరను మరికొందరు చెబితే వెళ్తుంది.`}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 w-full rounded-full bg-[var(--surface-alt)] px-6 py-3 text-base font-extrabold text-[var(--text)] ring-1 ring-black/5"
+            >
+              {L("సరే", "Done")}
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="mt-4 rounded-2xl bg-[#fff7e0] p-4 ring-1 ring-[#b7791f]/40">
+              <p className="font-display text-base font-extrabold text-[#6b4e00]">
+                {L("సేవ్ కాలేదు — WhatsApp లో పంపండి", "Couldn't save — send it on WhatsApp")}
+              </p>
+              <p className="mt-1 text-sm font-semibold text-[var(--text)]">
+                {L(
+                  "సరిచేతల పట్టిక ఇంకా సిద్ధం కాలేదు, అందుకే ఇక్కడ సేవ్ కాలేదు. మీ సరిచేత WhatsApp లో నిర్వాహకుడికి పంపండి — ఆయన సరిచూసి ధర మారుస్తారు.",
+                  "The corrections table isn't live yet, so it couldn't be saved here. Send your correction to the admin on WhatsApp instead — he'll verify and update the price.",
+                )}
+              </p>
+              <a
+                href={correctionFallbackUrl({
+                  listing,
+                  reportedPrice,
+                  hasPhoto: photo !== null,
+                  lang,
+                })}
+                target="_blank"
+                rel="noopener"
+                className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#25d366] px-4 py-2.5 text-sm font-extrabold text-white shadow-md"
+              >
+                <WhatsAppGlyph size={16} color="#ffffff" />
+                {L("WhatsApp లో సరిచేత పంపండి", "Send correction on WhatsApp")}
+              </a>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 w-full rounded-full bg-[var(--surface-alt)] px-6 py-3 text-base font-extrabold text-[var(--text)] ring-1 ring-black/5"
+            >
+              {L("సరే", "Done")}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
  * Green status pill for a market that HAS prices — the "data is here"
  * signal a buyer can read at a glance, with the real item count.
  */
@@ -831,6 +1331,8 @@ function ListingCard({
   onOpenFarm,
   className,
   marketItemCount,
+  correction,
+  onCorrectionSubmitted,
 }: {
   listing: Listing;
   today: string;
@@ -842,6 +1344,10 @@ function ListingCard({
   /** For a market's cards: how many priced items that market has, so
    *  the card can carry the green "Prices available • N items" badge. */
   marketItemCount?: number;
+  /** Crowd-correction agreement for this listing, when one exists. */
+  correction?: CorrectionSummaryEntry;
+  /** Bumps the parent's correction summary after a report is sent. */
+  onCorrectionSubmitted?: () => void;
 }) {
   const { lang, L } = useLang();
   const farm = listing.farm;
@@ -918,6 +1424,21 @@ function ListingCard({
                 : postedLabel(listing.createdAt, today, lang)}
             </p>
           )}
+          {/* Price freshness + crowd correction: when this price was
+              checked, the buyer-corrected mark when the admin applied
+              a verified report, a "ready for review" flag when 3
+              buyers agree — and the "Wrong price?" link that opens
+              the correction sheet. None of this ever changes the
+              price on its own. */}
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <CheckedBadge listing={listing} today={today} />
+            <CorrectionReadyNote entry={correction} />
+            <WrongPriceButton
+              listing={listing}
+              correction={correction}
+              onSubmitted={onCorrectionSubmitted}
+            />
+          </div>
         </div>
       </div>
 
@@ -1551,6 +2072,38 @@ function HomeView({
     for (const l of m.items) if (l.createdAt > newest) newest = l.createdAt;
     return newest ? dayLabel(newest) : null;
   };
+
+  // Crowd-correction agreement for the listings on screen: fetched
+  // once per listing set (and again after a report is sent, via
+  // correctionRefresh). A missing price_corrections table just yields
+  // an empty map — the board never depends on it. The summary feeds
+  // the "ready for review" flags on cards and rows.
+  const [correctionSummary, setCorrectionSummary] =
+    useState<CorrectionSummary>(new Map());
+  const [correctionRefresh, setCorrectionRefresh] = useState(0);
+  useEffect(() => {
+    const ids = [
+      ...new Set([
+        ...listings.map((l) => l.id),
+        ...(boardQuery.data?.listings ?? []).map((l) => l.id),
+      ]),
+    ];
+    if (ids.length === 0) {
+      setCorrectionSummary(new Map());
+      return;
+    }
+    let cancelled = false;
+    getCorrectionSummary(ids)
+      .then((m) => {
+        if (!cancelled) setCorrectionSummary(m);
+      })
+      .catch(() => {
+        /* empty summary — board unaffected */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [listings, boardQuery.data, correctionRefresh]);
 
   /**
    * PRICE COMPARISON for the searched crop (user-approved): while a
@@ -2372,6 +2925,8 @@ function HomeView({
           ? listings.filter((l) => l.farm.id === listing.farm.id).length
           : undefined
       }
+      correction={correctionSummary.get(listing.id)}
+      onCorrectionSubmitted={() => setCorrectionRefresh((v) => v + 1)}
     />
   );
 
@@ -2565,8 +3120,8 @@ function HomeView({
                 <div className="pb-2.5">
                   <div>
                     {visibleItems.map((l) => (
+                      <div key={l.id}>
                       <button
-                        key={l.id}
                         type="button"
                         data-listing-row={l.id}
                         onClick={() => showBoardOnMap(f.id, l.id)}
@@ -2610,6 +3165,22 @@ function HomeView({
                           </span>
                         )}
                       </button>
+                      {/* Crowd correction for this price row: the
+                          freshness badge, the ready-for-review flag
+                          when 3 buyers agree, and the "Wrong price?"
+                          link. The row button above only flies the
+                          map — this link opens the correction sheet
+                          instead, and never changes the price. */}
+                      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)]/60 py-1.5">
+                        <CheckedBadge listing={l} today={today} />
+                        <CorrectionReadyNote entry={correctionSummary.get(l.id)} />
+                        <WrongPriceButton
+                          listing={l}
+                          correction={correctionSummary.get(l.id)}
+                          onSubmitted={() => setCorrectionRefresh((v) => v + 1)}
+                        />
+                      </div>
+                      </div>
                     ))}
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2 pt-1">
@@ -2856,6 +3427,18 @@ function HomeView({
                     >
                       {L("🗺️ మ్యాప్‌లో చూడండి", "🗺️ See on map")}
                     </button>
+                    {/* Crowd correction for this compared price:
+                        freshness, ready-for-review flag, "Wrong
+                        price?" — never changes the price itself. */}
+                    <span className="flex shrink-0 flex-wrap items-center gap-2">
+                      <CheckedBadge listing={l} today={today} />
+                      <CorrectionReadyNote entry={correctionSummary.get(l.id)} />
+                      <WrongPriceButton
+                        listing={l}
+                        correction={correctionSummary.get(l.id)}
+                        onSubmitted={() => setCorrectionRefresh((v) => v + 1)}
+                      />
+                    </span>
                   </div>
                 </div>
               );
@@ -3403,6 +3986,29 @@ function FarmDetailView({
   const listings = query.data?.listings ?? [];
   const today = query.data?.today ?? "";
   const dir = farm ? directionsUrl(farm) : null;
+  // Crowd-correction agreement for this farm's listings (same
+  // summary as the home sheet; a missing table just yields empty).
+  const [correctionSummary, setCorrectionSummary] =
+    useState<CorrectionSummary>(new Map());
+  const [correctionRefresh, setCorrectionRefresh] = useState(0);
+  const listingIdsKey = listings.map((l) => l.id).join(",");
+  useEffect(() => {
+    if (listings.length === 0) return;
+    let cancelled = false;
+    getCorrectionSummary(listings.map((l) => l.id))
+      .then((m) => {
+        if (!cancelled) setCorrectionSummary(m);
+      })
+      .catch(() => {
+        /* empty summary — page unaffected */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // listings is re-derived from query.data; the id string is the
+    // stable trigger — re-running on every render would refetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listingIdsKey, correctionRefresh]);
 
   return (
     <div className="mx-auto max-w-3xl pb-10 sm:px-4">
@@ -3617,6 +4223,12 @@ function FarmDetailView({
                             : `ధరల తేదీ: ${marketPriceDate(farm, lang)}`
                           : postedLabel(listing.createdAt, today, lang)}
                       </p>
+                      {/* Price freshness + crowd correction: checked
+                          badge, buyer-corrected mark, ready flag. */}
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <CheckedBadge listing={listing} today={today} />
+                        <CorrectionReadyNote entry={correctionSummary.get(listing.id)} />
+                      </div>
                     </div>
                   </div>
 
@@ -3642,6 +4254,14 @@ function FarmDetailView({
                       {L("↗️ పంచుకోండి", "↗️ Share")}
                     </a>
                     <ListingRequestActions listing={listing} />
+                    {/* Crowd correction: "Wrong price?" opens the
+                        correction sheet — it never changes the price
+                        on its own. */}
+                    <WrongPriceButton
+                      listing={listing}
+                      correction={correctionSummary.get(listing.id)}
+                      onSubmitted={() => setCorrectionRefresh((v) => v + 1)}
+                    />
                   </div>
                 </div>
               ))}

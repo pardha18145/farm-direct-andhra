@@ -165,6 +165,61 @@ drop policy if exists "farm-photos updatable by anyone" on storage.objects;
 create policy "farm-photos updatable by anyone" on storage.objects
   for update using (bucket_id = 'farm-photos') with check (bucket_id = 'farm-photos');
 
+-- 3c. Price corrections — crowd correction of market prices (2026-12-09).
+-- A buyer who spots a wrong price reports the price they actually saw,
+-- optionally with a photo of the market board. ONE report changes
+-- NOTHING on the board: the app only flags a correction "ready for
+-- review" when 3 different reporters agree on the same price for the
+-- same listing (a report with a photo counts as 2), and even then the
+-- price only changes when the admin verifies it and edits the listing
+-- by hand in Supabase — exactly like sold-out / edit / delete. The app
+-- never updates a price itself, and there is no public update/delete
+-- on this table either (same anon SELECT + INSERT only rule as
+-- farms/listings/visits). reporter_id is a random per-browser id
+-- stored in localStorage — never a name or phone number. Safe to re-run.
+-- NOTE: until this section is run, the app's correction sheet falls
+-- back to sending the correction on WhatsApp to the admin instead.
+create table if not exists public.price_corrections (
+  id uuid primary key default gen_random_uuid(),
+  listing_id uuid not null references public.listings (id) on delete cascade,
+  farm_id uuid not null references public.farms (id) on delete cascade,
+  crop_en text not null,
+  reported_price numeric not null,
+  photo_url text,
+  status text not null default 'pending',
+  reporter_id text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists price_corrections_listing_id_idx on public.price_corrections (listing_id);
+create index if not exists price_corrections_status_idx on public.price_corrections (status);
+
+grant select, insert on public.price_corrections to anon, authenticated;
+revoke update, delete on public.price_corrections from anon, authenticated;
+
+alter table public.price_corrections enable row level security;
+
+drop policy if exists "price_corrections readable by anyone" on public.price_corrections;
+create policy "price_corrections readable by anyone" on public.price_corrections
+  for select using (true);
+
+drop policy if exists "price_corrections insertable by anyone" on public.price_corrections;
+create policy "price_corrections insertable by anyone" on public.price_corrections
+  for insert with check (true);
+
+drop policy if exists "price_corrections updatable by anyone" on public.price_corrections;
+drop policy if exists "price_corrections deletable by anyone" on public.price_corrections;
+
+-- 3d. Buyer-corrected mark on listings (2026-12-09): set BY HAND by the
+-- admin in the Table Editor when a crowd-reported price is verified and
+-- applied — the app only READS these columns, never writes them.
+-- corrected_by_buyers = true shows a small "buyer-corrected" mark with
+-- the date on that price row. Safe to re-run.
+alter table public.listings
+  add column if not exists corrected_by_buyers boolean not null default false;
+alter table public.listings
+  add column if not exists corrected_at timestamptz;
+
 -- 5. What the app needs from Supabase Settings > API (anon key only, never service_role in the app):
 --    SUPABASE_URL = https://mohyqghhnaujjgsjkmtg.supabase.co
 --    SUPABASE_ANON_KEY = <anon / publishable key from Settings > API>

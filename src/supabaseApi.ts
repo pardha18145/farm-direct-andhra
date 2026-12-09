@@ -55,6 +55,12 @@ interface SupaListing {
   photo_url: string | null;
   available_today: boolean;
   created_at: string;
+  /** Buyer-corrected mark (SUPABASE-SETUP.sql §3d): set BY HAND by the
+   * admin in the Table Editor when a crowd-reported price is verified
+   * and applied. The app only reads these columns, never writes them;
+   * both are optional — the columns may not exist yet. */
+  corrected_by_buyers?: boolean | null;
+  corrected_at?: string | null;
 }
 
 /* ---------- App shapes (unchanged from the server-action era) ---------- */
@@ -120,6 +126,11 @@ export interface Listing {
   availableToday: boolean;
   availableDate: string | null;
   createdAt: string;
+  /** True only when the admin verified a crowd-reported price and
+   * applied it by hand (listings.corrected_by_buyers in Supabase).
+   * The app shows a small "buyer-corrected" mark with the date. */
+  buyerCorrected: boolean;
+  buyerCorrectedAt: string | null;
   farm: Farm;
 }
 
@@ -268,6 +279,8 @@ function listingOut(listing: SupaListing, farm: Farm, today: string): Listing {
     availableToday: available,
     availableDate: available ? today : null,
     createdAt: listing.created_at,
+    buyerCorrected: listing.corrected_by_buyers === true,
+    buyerCorrectedAt: listing.corrected_at ?? null,
     farm,
   };
 }
@@ -638,6 +651,298 @@ export async function addListing(args: {
  * enforces the same rule at the database (anon role: SELECT + INSERT
  * only, no UPDATE/DELETE policies or grants), so even a hand-crafted
  * PostgREST call from the public key cannot change an existing row. */
+
+/* ---------- Crowd price corrections ---------- */
+
+/**
+ * Crowd correction of market prices (2026-12-09, pilot). A buyer who
+ * spots a wrong price reports the price they actually saw, optionally
+ * with a photo of the market board. ONE report changes NOTHING on the
+ * board — a correction only becomes "ready for review" when
+ * CORRECTION_THRESHOLD different reporters agree on the SAME price for
+ * the SAME listing (a report with a photo counts as 2), and even then
+ * the price only changes when the admin verifies it and edits the
+ * listing by hand in Supabase. The app never updates a price itself.
+ *
+ * Table public.price_corrections (SUPABASE-SETUP.sql §3c): anon SELECT
+ * + INSERT only, same rule as farms/listings. Until that SQL is run,
+ * PostgREST answers PGRST205 ("table not found") — every function
+ * here degrades on purpose: submit throws CORRECTIONS_TABLE_MISSING
+ * (the sheet then offers the WhatsApp fallback) and the summary
+ * reader returns an empty map, so a missing table never breaks the
+ * price board itself.
+ */
+
+/** How many agreeing reporters make a correction "ready for review". */
+export const CORRECTION_THRESHOLD = 3;
+
+const REPORTER_KEY = "farmnest-reporter-id";
+
+/**
+ * The reporter's fingerprint: a random per-browser id stored in
+ * localStorage — never a name, phone number or anything personal.
+ * It exists ONLY so 3 reports from the same phone can't fake a
+ * consensus (and so one phone can't report the same price twice and
+ * count twice). A fresh browser = a fresh id, which is fine for a
+ * pilot — the admin still verifies every correction by hand.
+ */
+export function getReporterId(): string {
+  try {
+    let id = window.localStorage.getItem(REPORTER_KEY);
+    if (!id) {
+      id = `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      window.localStorage.setItem(REPORTER_KEY, id);
+    }
+    return id;
+  } catch {
+    return `r-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+export interface CorrectionSummaryEntry {
+  /** Weight >= CORRECTION_THRESHOLD: ready for admin review. */
+  ready: boolean;
+  /** The price most reporters agree on for this listing. */
+  reportedPrice: number;
+  /** Distinct reporters behind the leading price. */
+  reporterCount: number;
+  /** Agreement weight: a report with a photo counts 2, text counts 1. */
+  weight: number;
+  hasPhoto: boolean;
+  photoUrl: string | null;
+}
+
+export type CorrectionSummary = Map<string, CorrectionSummaryEntry>;
+
+interface SupaCorrection {
+  listing_id: string;
+  reported_price: number;
+  reporter_id: string;
+  photo_url: string | null;
+}
+
+/**
+ * Downscale a market-board photo to max 800px JPEG before upload —
+ * same canvas pattern as the farmer form (which uses 1600px), just
+ * smaller: a board photo only needs to be legible, and ~800px WebP/
+ * JPEG stays well under 200 KB. Falls back to the raw file if the
+ * canvas path fails.
+ */
+export async function compressBoardPhoto(file: File): Promise<PhotoInput> {
+  try {
+    const url = URL.createObjectURL(file);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = url;
+    });
+    const max = 800;
+    const scale = Math.min(
+      1,
+      max / Math.max(img.naturalWidth, img.naturalHeight),
+    );
+    if (scale < 1) {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
+      const cx = canvas.getContext("2d");
+      if (cx) {
+        cx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, "image/jpeg", 0.85),
+        );
+        URL.revokeObjectURL(url);
+        if (blob) return fileToBase64(blob);
+      }
+    }
+    URL.revokeObjectURL(url);
+  } catch {
+    /* fall through to the raw file */
+  }
+  return fileToBase64(file);
+}
+
+export interface CorrectionSubmitResult {
+  ready: boolean;
+  entry: CorrectionSummaryEntry | null;
+}
+
+/**
+ * Files one correction. Throws an Error with message
+ * "CORRECTIONS_TABLE_MISSING" when the price_corrections table
+ * doesn't exist yet (setup SQL §3c not run) — the caller offers the
+ * WhatsApp fallback instead. Any other failure is a plain send error.
+ */
+export async function submitPriceCorrection(args: {
+  listingId: string;
+  farmId: string;
+  cropEn: string;
+  reportedPrice: number;
+  photo?: PhotoInput | null;
+}): Promise<CorrectionSubmitResult> {
+  // Detect the missing table FIRST, before uploading any photo:
+  // an orphan board photo in storage would be harmless but pointless.
+  const { error: probeError } = await supabase
+    .from("price_corrections")
+    .select("id", { head: true, count: "exact" })
+    .limit(1);
+  if (probeError) {
+    const msg = `${probeError.code ?? ""} ${probeError.message}`;
+    if (/PGRST205|42P01|Could not find the table/i.test(msg))
+      throw new Error("CORRECTIONS_TABLE_MISSING");
+    throw supaError("ధర సరిచేయడం కాలేదు", "The correction couldn't be sent");
+  }
+  const photoUrl = await uploadPhoto("corrections", args.photo);
+  const { error } = await supabase.from("price_corrections").insert({
+    listing_id: args.listingId,
+    farm_id: args.farmId,
+    crop_en: args.cropEn,
+    reported_price: args.reportedPrice,
+    photo_url: photoUrl,
+    status: "pending",
+    reporter_id: getReporterId(),
+  });
+  if (error)
+    throw supaError("ధర సరిచేయడం కాలేదు", "The correction couldn't be sent");
+  const summary = await getCorrectionSummary([args.listingId]);
+  const entry = summary.get(args.listingId) ?? null;
+  return { ready: entry?.ready ?? false, entry };
+}
+
+/**
+ * Agreement summary for a set of listings: the leading reported price
+ * per listing and whether it reached the review threshold. Pending
+ * corrections only — approved/rejected rows never count. Returns an
+ * empty map on ANY failure (table missing, offline): a missing
+ * corrections table must never break the price board.
+ */
+export async function getCorrectionSummary(
+  listingIds: string[],
+): Promise<CorrectionSummary> {
+  const out: CorrectionSummary = new Map();
+  const ids = [...new Set(listingIds)].filter(Boolean);
+  if (ids.length === 0) return out;
+  try {
+    const { data, error } = await supabase
+      .from("price_corrections")
+      .select("listing_id, reported_price, reporter_id, photo_url")
+      .eq("status", "pending")
+      .in("listing_id", ids);
+    if (error || !data) return out;
+    const rows = data as unknown as SupaCorrection[];
+    // Group per listing + price; one reporter counts once per price,
+    // a photo counts double (photo beats text).
+    const groups = new Map<
+      string,
+      { listingId: string; price: number; reporters: Map<string, boolean> }
+    >();
+    for (const row of rows) {
+      const price = Number(row.reported_price);
+      if (!Number.isFinite(price)) continue;
+      const key = `${row.listing_id}|${price}`;
+      let g = groups.get(key);
+      if (!g) {
+        g = { listingId: row.listing_id, price, reporters: new Map() };
+        groups.set(key, g);
+      }
+      const had = g.reporters.get(row.reporter_id);
+      g.reporters.set(row.reporter_id, had === true || row.photo_url !== null);
+    }
+    for (const g of groups.values()) {
+      let weight = 0;
+      let hasPhoto = false;
+      for (const withPhoto of g.reporters.values()) {
+        weight += withPhoto ? 2 : 1;
+        if (withPhoto) hasPhoto = true;
+      }
+      const prev = out.get(g.listingId);
+      if (prev && prev.weight >= weight) continue;
+      out.set(g.listingId, {
+        ready: weight >= CORRECTION_THRESHOLD,
+        reportedPrice: g.price,
+        reporterCount: g.reporters.size,
+        weight,
+        hasPhoto,
+        photoUrl: null,
+      });
+    }
+    // Photo link for the leading price, when one exists.
+    for (const row of rows) {
+      const e = out.get(row.listing_id);
+      if (
+        e &&
+        row.photo_url &&
+        Number(row.reported_price) === e.reportedPrice &&
+        !e.photoUrl
+      )
+        e.photoUrl = row.photo_url;
+    }
+    return out;
+  } catch {
+    return out;
+  }
+}
+
+/**
+ * WhatsApp message to the admin when a correction group hits the
+ * review threshold: crop, market, listed price, reported price, how
+ * many buyers agree, photo link when one exists. The admin verifies
+ * and applies the change by hand in Supabase — exactly like the
+ * sold-out / Edit / Delete WhatsApp flow. Never auto-applies.
+ */
+export function correctionReviewUrl(args: {
+  listing: Listing;
+  reportedPrice: number;
+  reporterCount: number;
+  photoUrl: string | null;
+  lang: "te" | "en";
+}): string {
+  const number = APP_CONFIG.whatsappPostingNumber.replace(/\D/g, "");
+  const crop =
+    args.lang === "en"
+      ? args.listing.productEn
+      : (args.listing.productTe ?? args.listing.productEn);
+  const listed = `₹${args.listing.priceInr.toLocaleString("en-IN")}/${args.listing.unit}`;
+  const reported = `₹${args.reportedPrice.toLocaleString("en-IN")}/${args.listing.unit}`;
+  const text =
+    args.lang === "en"
+      ? `Price correction — ready for review\nCrop: ${crop}\nMarket: ${args.listing.farm.farmerName}\nListed price: ${listed}\nReported price: ${reported}\nReports: ${args.reporterCount} buyers agree\nPhoto: ${args.photoUrl ?? "No photo"}`
+      : `ధర సరిచేయాలి — సమీక్షకు సిద్ధంగా ఉంది\nపంట: ${crop}\nమార్కెట్: ${args.listing.farm.farmerName}\nఉన్న ధర: ${listed}\nచెప్పిన ధర: ${reported}\nనివేదికలు: ${args.reporterCount} మంది కొనుగోలుదారులు అంగీకరించారు\nఫోటో: ${args.photoUrl ?? "ఫోటో లేదు"}`;
+  return number
+    ? `https://wa.me/${number}?text=${encodeURIComponent(text)}`
+    : `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
+/**
+ * WhatsApp fallback for a SINGLE correction, used only when the
+ * price_corrections table doesn't exist yet (setup SQL §3c not run):
+ * the buyer still gets their correction to the admin, just over
+ * WhatsApp instead of the table. A board photo can't ride in the
+ * link — the message says the buyer has one, so the admin asks for
+ * it in chat.
+ */
+export function correctionFallbackUrl(args: {
+  listing: Listing;
+  reportedPrice: number;
+  hasPhoto: boolean;
+  lang: "te" | "en";
+}): string {
+  const number = APP_CONFIG.whatsappPostingNumber.replace(/\D/g, "");
+  const crop =
+    args.lang === "en"
+      ? args.listing.productEn
+      : (args.listing.productTe ?? args.listing.productEn);
+  const listed = `₹${args.listing.priceInr.toLocaleString("en-IN")}/${args.listing.unit}`;
+  const reported = `₹${args.reportedPrice.toLocaleString("en-IN")}/${args.listing.unit}`;
+  const text =
+    args.lang === "en"
+      ? `Price correction\nCrop: ${crop}\nMarket: ${args.listing.farm.farmerName}\nListed price: ${listed}\nI saw today: ${reported}${args.hasPhoto ? "\nI have a photo of the market board — ask me for it." : ""}`
+      : `ధర సరిచేయాలి\nపంట: ${crop}\nమార్కెట్: ${args.listing.farm.farmerName}\nఉన్న ధర: ${listed}\nనేను ఈరోజు చూసిన ధర: ${reported}${args.hasPhoto ? "\nమార్కెట్ బోర్డు ఫోటో నా దగ్గర ఉంది — అడగండి." : ""}`;
+  return number
+    ? `https://wa.me/${number}?text=${encodeURIComponent(text)}`
+    : `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
 
 /** Encode a File/Blob as base64 + mime type (replaces the Muse SDK helper). */
 export async function fileToBase64(

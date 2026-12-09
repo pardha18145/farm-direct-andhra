@@ -181,10 +181,20 @@ export const MARKET_PRICE_DATES: Array<{
   match: RegExp;
   te: string;
   en: string;
+  /** The same date as YYYY-MM-DD (Asia/Kolkata) — for freshness math. */
+  iso: string;
 }> = [
-  { match: /\bmvp\b/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026" },
-  { match: /patamata/i, te: "24 నవంబర్ 2026", en: "24 Nov 2026" },
+  { match: /\bmvp\b/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026", iso: "2026-12-09" },
+  { match: /patamata/i, te: "24 నవంబర్ 2026", en: "24 Nov 2026", iso: "2026-11-24" },
 ];
+
+/** The price-list date for one market as YYYY-MM-DD, or null. */
+export function marketPriceDateIso(farm: { farmerName: string }): string | null {
+  for (const d of MARKET_PRICE_DATES) {
+    if (d.match.test(farm.farmerName)) return d.iso;
+  }
+  return null;
+}
 
 /** The price-list date for one market, or null when it isn't recorded. */
 export function marketPriceDate(
