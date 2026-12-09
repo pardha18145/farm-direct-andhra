@@ -1275,6 +1275,28 @@ function HomeView({
     null,
   );
   const [nearMe, setNearMe] = useState(false);
+  // Auto-locate framing: set ONCE, when the opening location request
+  // succeeds AND a market is near the viewer (see the framing effect
+  // below). It is the camera centre/zoom only — the blue dot still
+  // comes from buyerPos via mapPlaces, so the dot never sits at a
+  // framing centre that isn't the viewer. Ranked below a manual
+  // locate-me tap and below "See on map" in mapView, and cleared by
+  // a search or a bazaar-row tap like userView is.
+  const [autoView, setAutoView] = useState<{
+    center: { lat: number; lng: number };
+    zoom: number;
+  } | null>(null);
+  // True only while the automatic opening location request is in
+  // flight — the map pill then explains WHY the app is asking
+  // (closest prices first) instead of just spinning. Never set on
+  // failure: a denied / failed automatic attempt falls back silently
+  // to the Vizag cluster, with no error pill and no re-prompt.
+  const [autoLocatePending, setAutoLocatePending] = useState(false);
+  // One-shot guards for the automatic attempt (StrictMode mounts
+  // twice in dev; the session flag also covers a remount): the
+  // browser must never be asked twice in one visit.
+  const autoLocateTriedRef = useRef(false);
+  const autoFramedRef = useRef(false);
   const [locMsg, setLocMsg] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   // Bottom sheet, two stages only: "open" (the expanded sheet — farm
@@ -1324,6 +1346,51 @@ function HomeView({
     const t = setTimeout(() => setSearch(searchText.trim()), 300);
     return () => clearTimeout(t);
   }, [searchText]);
+
+  // Auto-locate on open, ONCE per session: ask the browser for the
+  // viewer's location so the map opens on the prices near THEM, not
+  // on Vizag for everyone. The browser shows its own permission
+  // prompt; the map pill (autoLocatePending) explains why in the
+  // meantime. On success the sheet also switches to nearest-first
+  // (nearMe) and the cards show distances — buyerPos already drives
+  // both. On ANY failure the attempt is silent: no error pill, no
+  // re-prompt, the map simply opens on the Vizag cluster as before,
+  // and the 🎯 button still lets the viewer retry by hand (where a
+  // failure DOES get its honest reason). Skipped outright on the
+  // plain-http pilot site — browsers block geolocation there before
+  // any prompt, so asking would be a dead prompt — and skipped when
+  // the browser has no geolocation at all.
+  useEffect(() => {
+    if (autoLocateTriedRef.current) return;
+    autoLocateTriedRef.current = true;
+    try {
+      if (sessionStorage.getItem("farmnest-auto-locate-tried")) return;
+      sessionStorage.setItem("farmnest-auto-locate-tried", "1");
+    } catch {
+      // Storage unavailable — the ref still guards this mount.
+    }
+    if (typeof window !== "undefined" && window.isSecureContext === false)
+      return;
+    if (!("geolocation" in navigator)) return;
+    setAutoLocatePending(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setBuyerPos({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        });
+        setNearMe(true);
+        setAutoLocatePending(false);
+      },
+      () => {
+        // Silent fallback — see the comment above.
+        setAutoLocatePending(false);
+      },
+      { timeout: 10000, maximumAge: 60000 },
+    );
+    // Runs once on mount by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const query = useQuery({
     queryKey: ["listings", { search }],
@@ -1542,19 +1609,25 @@ function HomeView({
   }, [search, listings]);
 
   /**
-   * Default map framing. The map must open ON the places themselves —
-   * never on the viewer's own device location. It frames the cluster
-   * around the busiest place (the one with the most listings — MVP
-   * Rythu Bazaar in the loaded data): every market within 30 km of it
-   * fits on screen together at a city-level zoom, so all eight Vizag
-   * bazaars (MVP, Gajuwaka, Narasimha Nagar, Gopalapatnam,
-   * Kancharapalem, Seethammadhara, Pedda Waltair, Madhurawada) are
-   * visible at once instead of the whole state shrinking them into
-   * one blob because Tirupati and Guntur are also in the data.
-   * Far-away places stay one zoom-out away, and a "locate me" tap
-   * (userView) is the only thing that moves the view to the device
-   * location, and only until the search changes. With no places to
-   * frame, the view falls back to Visakhapatnam, Andhra Pradesh.
+   * Default map framing. With no location the map opens ON the places
+   * themselves — never on the viewer's own device location. It frames
+   * the cluster around the busiest place (the one with the most
+   * listings — MVP Rythu Bazaar in the loaded data): every market
+   * within 30 km of it fits on screen together at a city-level zoom,
+   * so all eight Vizag bazaars (MVP, Gajuwaka, Narasimha Nagar,
+   * Gopalapatnam, Kancharapalem, Seethammadhara, Pedda Waltair,
+   * Madhurawada) are visible at once instead of the whole state
+   * shrinking them into one blob because Tirupati and Guntur are also
+   * in the data. Far-away places stay one zoom-out away.
+   * Overrides, in order: a manual "locate me" tap (userView — the
+   * only thing that centres exactly on the device, at street level),
+   * then a bazaar-row "See on map" tap (focusView), then the
+   * automatic opening framing (autoView — the viewer plus the markets
+   * near them, set only when a market is actually near; see the
+   * framing effect below). A search reframes on the matching farms
+   * because it clears userView/focusView/autoView and shrinks the
+   * farm set the default branch frames. With no places to frame, the
+   * view falls back to Visakhapatnam, Andhra Pradesh.
    */
   const mapView = useMemo(() => {
     if (userView) return { center: userView, zoom: 15 };
@@ -1562,6 +1635,9 @@ function HomeView({
     // the only framing in which a far-away market (Patamata) is
     // actually on screen after the tap.
     if (focusView) return { center: focusView, zoom: 15 };
+    // Automatic opening framing (viewer + nearby markets), when the
+    // opening location request found a market near the viewer.
+    if (autoView) return autoView;
     const firstFarm = farms[0];
     if (!firstFarm)
       return { center: { lat: 17.6868, lng: 83.2185 }, zoom: 11 };
@@ -1613,16 +1689,70 @@ function HomeView({
       Math.max(5, Math.floor(Math.log2(340 / spread))),
     );
     return { center, zoom };
-  }, [farms, listings, userView, focusView]);
+  }, [farms, listings, userView, focusView, autoView]);
+
+  // Auto framing, decided ONCE when the opening position AND the
+  // farms are both known (whichever lands last): if a market is
+  // within 60 km of the viewer, frame the viewer together with
+  // those nearby markets — the same bbox/zoom maths as the default
+  // framing, clamped to zoom 10–15 so it always feels local and
+  // never tighter than street level. If NO market is near (a viewer
+  // in Toronto, say), set nothing: the default Vizag-cluster
+  // framing stands, so the map is never an empty patch of ocean
+  // with one blue dot — and the sheet still sorts nearest-first
+  // with distances (buyerPos + nearMe), so the nearest markets are
+  // reachable with their distances shown. Skipped outright when the
+  // viewer has already taken the camera (a locate-me tap, a "See on
+  // map" tap, or an active search) — an automatic guess must never
+  // fight an explicit one.
+  useEffect(() => {
+    if (!buyerPos || autoFramedRef.current || farms.length === 0) return;
+    autoFramedRef.current = true;
+    if (userView || focusView || search) return;
+    const NEAR_KM = 60;
+    const near = farms.filter(
+      (f) => haversineKm(buyerPos, f) <= NEAR_KM,
+    );
+    if (near.length === 0) return;
+    const pts = [buyerPos, ...near];
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+    for (const p of pts) {
+      minLat = Math.min(minLat, p.lat);
+      maxLat = Math.max(maxLat, p.lat);
+      minLng = Math.min(minLng, p.lng);
+      maxLng = Math.max(maxLng, p.lng);
+    }
+    const center = {
+      lat: (minLat + maxLat) / 2 + (maxLat - minLat) * 0.09,
+      lng: (minLng + maxLng) / 2,
+    };
+    const spread = Math.max(
+      maxLat - minLat,
+      (maxLng - minLng) * Math.cos((center.lat * Math.PI) / 180),
+      0.00004,
+    );
+    const zoom = Math.min(
+      15,
+      Math.max(
+        10,
+        Math.floor(Math.log2(340 / spread)),
+      ),
+    );
+    setAutoView({ center, zoom });
+  }, [buyerPos, farms, userView, focusView, search]);
 
   // A new search reframes on the matching farms — drop any locate-me
   // override so the filtered pins are what the user sees. The bazaar
   // focus view yields to a real search too, but NOT to the search
   // being cleared: showBoardOnMap clears an active search itself
   // before focusing, and that clear must not cancel the focus it
-  // just set.
+  // just set. The automatic opening framing yields the same way.
   useEffect(() => {
     setUserView(null);
+    setAutoView(null);
     setLocError(null);
     if (search) {
       setFocusView(null);
@@ -1718,24 +1848,28 @@ function HomeView({
   }, [farms, listings, lang, L, mapCropFocus, boardQuery.data]);
 
   /**
-   * What the map actually renders: the farm pins, plus — only after a
-   * successful locate-me tap — the viewer's own blue dot appended LAST,
-   * so farm indices (pin tap → farm) never shift. Tapping the dot
-   * resolves to no farm and is ignored by handleMapSelect.
+   * What the map actually renders: the farm pins, plus — whenever
+   * the viewer's position is known (automatic opening request,
+   * manual locate-me tap, or "Near me") — the viewer's own blue dot
+   * appended LAST, so farm indices (pin tap → farm) never shift.
+   * Tapping the dot resolves to no farm and is ignored by
+   * handleMapSelect. The dot keys off buyerPos, not userView: the
+   * automatic framing never sets userView, and the dot must still
+   * show where the viewer is.
    */
   const mapPlaces = useMemo<MapFarmPlace[]>(() => {
-    if (!userView) return places;
+    if (!buyerPos) return places;
     return [
       ...places,
       {
         label: L("మీరు ఇక్కడ ఉన్నారు", "You are here"),
         region: "Andhra Pradesh",
-        lat: userView.lat,
-        lng: userView.lng,
+        lat: buyerPos.lat,
+        lng: buyerPos.lng,
         userDot: true,
       },
     ];
-  }, [places, userView, L]);
+  }, [places, buyerPos, L]);
 
   const sortedListings = useMemo(() => {
     if (!nearMe || !buyerPos) return listings;
@@ -1914,7 +2048,9 @@ function HomeView({
     // override, which mapView otherwise ranks above focusView —
     // after a locate tap the button would again have appeared
     // to do nothing, the camera staying on the device location.
+    // The automatic opening framing yields the same way.
     setUserView(null);
+    setAutoView(null);
     setLocError(null);
     // The market's own coordinates, from the pin set when it is
     // already there, else from the unfiltered farm list (a
@@ -1985,6 +2121,9 @@ function HomeView({
     if (locBusy) return;
     if (userView) {
       setUserView(null);
+      // A second tap returns to the farm framing — the automatic
+      // opening framing goes too, or it would reassert itself.
+      setAutoView(null);
       setLocError(null);
       return;
     }
@@ -2003,6 +2142,9 @@ function HomeView({
         const here = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         setBuyerPos(here);
         setUserView(here);
+        // A manual tap centres exactly on the device at street level,
+        // replacing the automatic bbox framing.
+        setAutoView(null);
         setLocBusy(false);
       },
       (err) => {
@@ -2273,6 +2415,22 @@ function HomeView({
    */
   const individualFarms = farms.filter((f) => !isMarketFarm(f));
   const marketFarms = farms.filter(isMarketFarm);
+  /**
+   * Sheet order when the viewer is located (nearMe + buyerPos —
+   * switched on by the automatic opening request or the "Near me"
+   * toggle): nearest place first, so the closest market's prices sit
+   * at the top of the sheet instead of the busiest market's. A
+   * place with no real location has no distance and sorts last.
+   * With no location, pin order stands.
+   */
+  const nearestFirst = (list: Farm[]): Farm[] => {
+    if (!nearMe || !buyerPos) return list;
+    const dist = (f: Farm) =>
+      distanceFrom(buyerPos, f) ?? Number.POSITIVE_INFINITY;
+    return [...list].sort((a, b) => dist(a) - dist(b));
+  };
+  const orderedIndividualFarms = nearestFirst(individualFarms);
+  const orderedMarketFarms = nearestFirst(marketFarms);
   const boardByFarm = new Map(boardMarkets.map((m) => [m.farm.id, m]));
   const bazaarsWithPrices = marketFarms.filter((f) =>
     boardByFarm.has(f.id),
@@ -2292,10 +2450,11 @@ function HomeView({
         className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-[7vw] pb-1 pt-2.5 sm:px-[10vw]"
         aria-label={L("రైతుల జాబితా", "Farmer list")}
       >
-        {/* One card group per farmer, in pin order: a farmer with
-            listings shows their listing cards; one without shows
-            their own PlaceCard. */}
-        {individualFarms.map((f) => {
+        {/* One card group per farmer, nearest first when the viewer
+            is located (orderedIndividualFarms), else in pin order: a
+            farmer with listings shows their listing cards; one
+            without shows their own PlaceCard. */}
+        {orderedIndividualFarms.map((f) => {
           const fl = sortedListings.filter((l) => l.farm.id === f.id);
           if (fl.length === 0)
             return placeCardFor(
@@ -2328,14 +2487,18 @@ function HomeView({
       </h3>
       <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
         {L(
-          `ధరలు చూడటానికి మార్కెట్‌ను నొక్కండి · ${bazaarsWithPrices} చోట్ల ధరలు ఉన్నాయి · ${bazaarsWithoutPrices} చోట్ల ధరలు ఇంకా లేవు`,
-          `Tap a market to see its prices · ${bazaarsWithPrices} with prices · ${bazaarsWithoutPrices} without prices yet`,
+          `ధరలు చూడటానికి మార్కెట్‌ను నొక్కండి · ${bazaarsWithPrices} చోట్ల ధరలు ఉన్నాయి · ${bazaarsWithoutPrices} చోట్ల ధరలు ఇంకా లేవు${nearMe && buyerPos ? " · దగ్గరవి ముందు" : ""}`,
+          `Tap a market to see its prices · ${bazaarsWithPrices} with prices · ${bazaarsWithoutPrices} without prices yet${nearMe && buyerPos ? " · nearest first" : ""}`,
         )}
       </p>
       <div ref={bazaarRef} className="mt-1.5">
-        {marketFarms.map((f) => {
+        {orderedMarketFarms.map((f) => {
           const entry = boardByFarm.get(f.id);
           const rowDate = entry ? boardDateFor(entry) : null;
+          // Distance from the viewer, when the viewer is located —
+          // shown beside the village so the nearest market reads as
+          // the nearest at a glance.
+          const rowDist = buyerPos ? distanceFrom(buyerPos, f) : null;
           const expanded = expandedBazaarId === f.id;
           const showAll = bazaarShowAll.has(f.id);
           const visibleItems = entry
@@ -2372,7 +2535,9 @@ function HomeView({
                     {f.farmerName}
                   </span>
                   <span className="block truncate text-xs leading-snug text-[var(--dim)]">
-                    {locationLine(f, lang)}
+                    {rowDist !== null
+                      ? `${formatDistance(rowDist, lang)} · ${locationLine(f, lang)}`
+                      : locationLine(f, lang)}
                   </span>
                 </span>
                 <span className="flex shrink-0 flex-col items-end gap-1">
@@ -2800,14 +2965,25 @@ function HomeView({
             device, and — on failure — the exact reason as a pill that
             retries the lookup when tapped. A failed tap is never
             silent. */}
-        {locBusy && (
+        {/*
+            While the AUTOMATIC opening request is in flight the pill
+            explains why the app is asking at all — "closest markets
+            first" — because the browser's own permission prompt gives
+            no reason. A manual tap keeps the plain "Finding your
+            location…" wording. */}
+        {(locBusy || autoLocatePending) && (
           <div className="pointer-events-none absolute inset-x-0 top-[17.25rem] z-20 flex justify-center px-4">
             <span className="flex items-center gap-2 rounded-full bg-[var(--glass)] px-4 py-2 text-sm font-bold text-[var(--text)] shadow-[0_10px_28px_rgb(0_0_0/0.25)] ring-1 ring-black/5 backdrop-blur-md">
               <span
                 aria-hidden
                 className="h-4 w-4 animate-spin rounded-full border-2 border-[#2563eb] border-t-transparent"
               />
-              {L("మీ స్థానం కనుగొంటోంది…", "Finding your location…")}
+              {autoLocatePending
+                ? L(
+                    "📍 మీ దగ్గరి ధరలు ముందు చూపించడానికి మీ స్థానం అడుగుతున్నాం…",
+                    "📍 Sharing your location shows the closest markets and prices first…",
+                  )
+                : L("మీ స్థానం కనుగొంటోంది…", "Finding your location…")}
             </span>
           </div>
         )}
