@@ -147,10 +147,12 @@ export type Lang = "te" | "en";
  * name; any other place counts as Hyderabad only when its real
  * coordinates sit within 60 km of Hyderabad centre (an individual
  * farmer near Hyderabad belongs there too); everything else is the
- * Vizag/AP side. The two sides are NEVER compared as prices —
- * Vizag lists are RETAIL, Hyderabad lists are Agmarknet MODAL
- * (see marketPriceSource) — so the city also splits every price
- * comparison group.
+ * Vizag/AP side. The two sides are listed TOGETHER in the crop
+ * comparison (one flat list, 2026-12-09) but NEVER ranked against
+ * each other — no "Cheapest" badge, no price gap across the list —
+ * because Vizag lists are RETAIL and Hyderabad lists are Agmarknet
+ * MODAL (see marketPriceSource); each row instead carries its own
+ * city, price type and date.
  */
 const HYDERABAD_MARKET_NAMES = /falaknuma|mehdipatnam|erragadda|saroornagar/i;
 
@@ -184,8 +186,11 @@ export function farmCity(farm: {
  * Agmarknet MODAL prices (the single official daily price the
  * market committee fixes — most-traded price, not a shop's retail
  * price). Everywhere else lists RETAIL prices (what a buyer pays at
- * the stall / farm). The two must never be compared against each
- * other, even on the same date. Returns null for retail places.
+ * the stall / farm). The two must never be RANKED against each other
+ * — no "Cheapest" badge, no price gap — even on the same date, and
+ * even though both sides now share one flat comparison list (each
+ * row carries its own price type and date instead). Returns null
+ * for retail places.
  */
 export function marketPriceSource(
   farm: { farmerName: string },
@@ -200,10 +205,15 @@ export function marketPriceSource(
 /**
  * True for a Rythu Bazaar row — a government farmers' MARKET, not an
  * individual farmer's farm. Detected from the name the place was loaded
- * with ("… Rythu Bazaar"); the UI labels these as markets everywhere.
+ * with ("… Rythu Bazaar" / "… Rythu Bazar" — Hyderabad's four markets
+ * were loaded spelled "Bazar" with one 'a', Vizag's "Bazaar" with two;
+ * both spellings are the same kind of place, so both match). The UI
+ * labels these as markets everywhere — including the sheet header
+ * count, so a tomato search reads "6 markets", not "4 farms · 2
+ * markets".
  */
 export function isMarketFarm(farm: { farmerName: string }): boolean {
-  return /rythu\s*bazaar/i.test(farm.farmerName);
+  return /rythu\s*baza{1,2}r/i.test(farm.farmerName);
 }
 
 /**
@@ -217,7 +227,7 @@ export function isMarketFarm(farm: { farmerName: string }): boolean {
  *   (news-reported), loaded 2026-11-30. NOT 28 Nov — do not relabel.
  * - Hyderabad's four Rythu Bazars (Falaknuma, Mehdipatnam, Erragadda,
  *   Saroornagar): Agmarknet modal list dated 9 Dec 2026, loaded
- *   2026-12-09. These are MODAL prices, not retail — never compare
+ *   2026-12-09. These are MODAL prices, not retail — never rank
  *   them against a Vizag retail price, even though the date matches
  *   MVP's (see farmCity / marketPriceSource).
  * A market with prices but no entry here returns null, and the UI

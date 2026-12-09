@@ -1685,6 +1685,12 @@ function writeHomeCache(search: string, data: ListingsResponse): void {
  */
 let expandedBazaarMemory: string | null = null;
 
+// Sort order for the merged crop-comparison list ("Nearest" /
+// "Lowest price"), remembered for the session the same way as
+// expandedBazaarMemory — a tab switch must not reset it.
+type CompareSort = "nearest" | "price";
+let compareSortMemory: CompareSort = "nearest";
+
 function HomeView({
   goSell,
   goFarm,
@@ -1905,8 +1911,11 @@ function HomeView({
   const listings = useMemo(
     // Both cities reach the cards, the comparison and the map —
     // Hyderabad is a section on the same page now, not a hidden
-    // city (see farmCity in data.ts); the two cities' prices are
-    // never compared with each other (retail vs Agmarknet modal).
+    // city (see farmCity in data.ts). The crop comparison lists
+    // both cities together in ONE flat list, but the two sides are
+    // never RANKED against each other (retail vs Agmarknet modal):
+    // no "Cheapest" badge, no price gap — each row carries its own
+    // city, price type and date instead.
     () => query.data?.listings ?? [],
     [query.data],
   );
@@ -2025,57 +2034,48 @@ function HomeView({
    * PRICE COMPARISON for the searched crop (user-approved): while a
    * crop search is active — typed in EN / TE / transliteration, or a
    * crop pill tapped — the sheet stops being sections and becomes
-   * one comparison per product+unit+CITY: every place selling that
-   * crop, markets AND individual farmers together, cheapest first.
+   * ONE flat list of every place selling that crop, markets AND
+   * individual farmers together, BOTH cities in the same list (the
+   * user asked for this directly, 2026-12-09: "just let it list all
+   * markets"). Tomato is 6 rows: MVP, Patamata, Falaknuma,
+   * Mehdipatnam, Erragadda, Saroornagar.
    *
    * Built from the SAME filtered listings the cards/pins already show
    * (no second copy of the prices), narrowed to listings whose
    * PRODUCT matches the search terms — the search also matches place
    * names, and a place search must not turn the sheet into a
    * "comparison" of everything that one place sells. Sold-out rows
-   * are out (that place is not selling the crop right now). Rows are
-   * grouped by product + unit + CITY and only ever compared INSIDE a
-   * group: a per-kg price is never compared with a per-piece price,
-   * and a Vizag RETAIL price is never compared with a Hyderabad
-   * Agmarknet MODAL price — those are two different kinds of price,
-   * so each city gets its own card, its own "Cheapest" badge and its
-   * own gap. One row per place — a farm listing the same crop twice
-   * compares at its cheapest offer. Null when no crop is selected,
-   * and the sheet falls back to the farmers + bazaars sections.
-   * Cards are ordered nearest city first (see nearestCity).
+   * are out (that place is not selling the crop right now). Grouped
+   * by product + unit ONLY — never by city: a per-kg price is never
+   * compared with a per-piece price, but a Vizag RETAIL price and a
+   * Hyderabad Agmarknet MODAL price DO sit in the same list. One row
+   * per place — a farm listing the same crop twice compares at its
+   * cheapest offer. Null when no crop is selected, and the sheet
+   * falls back to the farmers + bazaars sections.
+   *
+   * NO RANKING across the merged list (the user's own complaint,
+   * 2026-12-09): the list mixes RETAIL prices, Agmarknet MODAL
+   * prices, and different dates (MVP 9 Dec, Patamata 24 Nov,
+   * Hyderabad 9 Dec), so a single "Cheapest" badge or price gap
+   * would mislead — a ₹17 modal tomato against a ₹26 retail tomato
+   * is not a ₹9 saving, it is two different kinds of price. The
+   * rendering therefore shows NO badge and NO gap; each row instead
+   * carries its own city, price type and date. Sorting is the
+   * buyer's choice (compareSort, remembered for the session):
+   * "Nearest" (default — nearest first when located, else the old
+   * default of Vizag side first then Hyderabad, cheapest first
+   * inside each side) or "Lowest price" (cheapest first across the
+   * whole list — honest only because every row is labelled with its
+   * price type and date).
    */
-  /**
-   * Which city the viewer is nearest to, for ordering the two city
-   * sections (and the comparison cards): "hyderabad" only when the
-   * viewer is within 60 km of a Hyderabad market; otherwise the
-   * Vizag/AP side — including denied / far-away viewers, who get
-   * Vizag first by default.
-   */
-  const nearestCity: CitySide = useMemo(() => {
-    if (!buyerPos) return "vizag";
-    for (const f of farms) {
-      if (!isHyderabadMarketFarm(f)) continue;
-      const d = distanceFrom(buyerPos, f);
-      if (d !== null && d <= 60) return "hyderabad";
-    }
-    return "vizag";
-  }, [buyerPos, farms]);
-  /**
-   * The price-list date of one listing as YYYY-MM-DD (Asia/Kolkata),
-   * for comparing whether two prices are from the same day. A market
-   * uses its recorded price-list date; an individual farmer uses the
-   * day the listing was posted. Null when no date is known — and an
-   * unknown date NEVER counts as "same date" (see below).
-   */
-  const priceDateKey = (l: Listing): string | null => {
-    if (isMarketFarm(l.farm)) return marketPriceDateIso(l.farm);
-    if (!l.createdAt) return null;
-    return new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Kolkata",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date(l.createdAt));
+  /** Sort order for the merged comparison list, remembered for the
+   *  session (see compareSortMemory above). */
+  const [compareSort, setCompareSortState] = useState<CompareSort>(
+    () => compareSortMemory,
+  );
+  const setCompareSort = (v: CompareSort) => {
+    compareSortMemory = v;
+    setCompareSortState(v);
   };
 
   const comparison = useMemo(() => {
@@ -2091,20 +2091,20 @@ function HomeView({
     if (cropListings.length === 0) return null;
     const groups = new Map<
       string,
-      { rep: Listing; unit: Unit; city: CitySide; rows: Listing[] }
+      { rep: Listing; unit: Unit; rows: Listing[] }
     >();
     for (const l of cropListings) {
-      // Grouped by product + unit + CITY: a Vizag retail price is
-      // never compared with a Hyderabad Agmarknet modal price, even
-      // when the dates match — a ₹17 modal tomato against a ₹26
-      // retail tomato is not a ₹9 saving, it is two different kinds
-      // of price. Each city gets its own comparison card.
-      const city = farmCity(l.farm);
-      const key = `${l.productEn.trim().toLowerCase()}|${l.unit}|${city}`;
+      // Grouped by product + unit ONLY — never by city. Both cities
+      // share one flat list; the rows are never ranked against each
+      // other (see the comment above), so no city split is needed.
+      const key = `${l.productEn.trim().toLowerCase()}|${l.unit}`;
       const g = groups.get(key);
       if (g) g.rows.push(l);
-      else groups.set(key, { rep: l, unit: l.unit as Unit, city, rows: [l] });
+      else groups.set(key, { rep: l, unit: l.unit as Unit, rows: [l] });
     }
+    const located = nearMe && buyerPos !== null;
+    const distOf = (l: Listing) =>
+      distanceFrom(buyerPos, l.farm) ?? Number.POSITIVE_INFINITY;
     return [...groups.values()]
       .map((g) => {
         const byFarm = new Map<string, Listing>();
@@ -2113,29 +2113,47 @@ function HomeView({
           if (!prev || l.priceInr < prev.priceInr)
             byFarm.set(l.farm.id, l);
         }
-        const rows = [...byFarm.values()].sort(
-          (a, b) => a.priceInr - b.priceInr,
-        );
-        // A price gap is only meaningful when every compared price
-        // is from the SAME date: MVP ₹26 (9 Dec) vs Patamata ₹42
-        // (24 Nov) is a 15-day-old price against today's, so the
-        // "₹16 more" gap may not be true today — showing it (or a
-        // "★ Cheapest" badge) would mislead. sameDate is true only
-        // when every row has a known date and all of them match; an
-        // unknown date never counts as same.
-        const keys = rows.map(priceDateKey);
-        const sameDate =
-          keys.length > 0 &&
-          keys.every((k) => k !== null && k === keys[0]);
-        return { rep: g.rep, unit: g.unit, city: g.city, rows, cheapest: rows[0]?.priceInr ?? 0, sameDate };
+        const rows = [...byFarm.values()];
+        if (compareSort === "price") {
+          // Cheapest first across the whole list — each row still
+          // carries its own price type + date, so a modal ₹17 above
+          // a retail ₹26 cannot be read as a saving.
+          rows.sort((a, b) => a.priceInr - b.priceInr);
+        } else if (located) {
+          rows.sort(
+            (a, b) => distOf(a) - distOf(b) || a.priceInr - b.priceInr,
+          );
+        } else {
+          // No location: the old default — Vizag side first, then
+          // Hyderabad, cheapest first inside each side.
+          rows.sort(
+            (a, b) =>
+              (farmCity(a.farm) === "vizag" ? 0 : 1) -
+                (farmCity(b.farm) === "vizag" ? 0 : 1) ||
+              a.priceInr - b.priceInr,
+          );
+        }
+        return { rep: g.rep, unit: g.unit, rows };
       })
-      .sort((a, b) => {
-        // The viewer's nearest city first, then the most places.
-        const ac = a.city === nearestCity ? 0 : 1;
-        const bc = b.city === nearestCity ? 0 : 1;
-        return ac - bc || b.rows.length - a.rows.length;
-      });
-  }, [search, listings, nearestCity]);
+      .sort((a, b) => b.rows.length - a.rows.length);
+  }, [search, listings, compareSort, nearMe, buyerPos]);
+
+  /**
+   * Which city the viewer is nearest to, for ordering the two city
+   * sections on the home sheet: "hyderabad" only when the viewer is
+   * within 60 km of a Hyderabad market; otherwise the Vizag/AP side
+   * — including denied / far-away viewers, who get Vizag first by
+   * default.
+   */
+  const nearestCity: CitySide = useMemo(() => {
+    if (!buyerPos) return "vizag";
+    for (const f of farms) {
+      if (!isHyderabadMarketFarm(f)) continue;
+      const d = distanceFrom(buyerPos, f);
+      if (d !== null && d <= 60) return "hyderabad";
+    }
+    return "vizag";
+  }, [buyerPos, farms]);
 
   /**
    * Default map framing. With no location the map opens ON the places
@@ -3322,27 +3340,26 @@ function HomeView({
 
   /**
    * The comparison view (see the `comparison` memo): rendered INSTEAD
-   * of the farmers + bazaars sections while a crop is selected. One
-   * white card per product+unit+CITY group: a header naming the crop in
-   * both languages, its unit, its city and price type (Vizag side =
-   * RETAIL prices, Hyderabad side = Agmarknet MODAL prices — the two
-   * are never in one card, so no cross-city "Cheapest" or gap can
-   * ever appear), and how many places sell it; then one row per place,
-   * cheapest first — place name + village/district,
-   * that place's price big, its OWN price date (a market's recorded
-   * list date — MVP 9 Dec 2026, Patamata 24 Nov 2026 — or the day
-   * the listing was posted; never another place's date, never
+   * of the farmers + bazaars sections while a crop is selected. ONE
+   * white card per product+unit: a header naming the crop in both
+   * languages, its unit, and how many places sell it — then ONE flat
+   * list of every place selling it, BOTH cities together (Vizag
+   * retail and Hyderabad Agmarknet modal in the same list, per the
+   * user's direct ask, 2026-12-09). Each row carries its OWN city,
+   * price type and price date (a market's recorded list date — MVP
+   * 9 Dec 2026, Patamata 24 Nov 2026, Hyderabad 9 Dec 2026 — or the
+   * day the listing was posted; never another place's date, never
    * "today" for a stale list), and Call + See on map on every row
    * (Call dials that place's own phone; See on map reuses
    * showBoardOnMap — closes the sheet, flies to that pin).
-   * SAME-DATE RULE (2026-12-09): the "★ Cheapest" badge and the
-   * price gap appear ONLY when every compared price is from the
-   * same date (g.sameDate). On mixed dates there is NO ranking —
-   * no badge, no gap, just each price with its own date plus the
-   * "not directly comparable" note under the header. The gap label
-   * is worded as a difference ("₹16 extra vs cheapest" /
-   * "చౌకైన దాని కంటే ₹16 ఎక్కువ") — never a bare "₹16 more",
-   * which reads like a price of ₹16/kg.
+   * NO RANKING in the merged list: no "★ Cheapest" badge, no price
+   * gap — the list mixes retail and modal prices from different
+   * dates, so ranking them would mislead (see the comparison memo).
+   * Instead a sort control above the rows lets the buyer choose
+   * "Nearest" (default) or "Lowest price" (cheapest first — honest
+   * only because every row is labelled with its price type and
+   * date), remembered for the session (compareSortMemory). The amber
+   * note under the header says the same in plain words.
    * The wrapper carries bazaarRef so a pin tap can still scroll to
    * the selected place's row (scrollToFarm looks there when the
    * bazaar rows are not rendered).
@@ -3351,7 +3368,7 @@ function HomeView({
     <div ref={bazaarRef} className="mt-2 flex flex-col gap-3">
       {comparison.map((g) => (
         <section
-          key={`${g.rep.productEn}|${g.unit}|${g.city}`}
+          key={`${g.rep.productEn}|${g.unit}`}
           aria-label={L(
             `${productName(g.rep, "te")} ధరల పోలిక`,
             `${g.rep.productEn} price comparison`,
@@ -3368,40 +3385,72 @@ function HomeView({
           <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
             {unitLabel(g.unit, lang)}
             {" · "}
-            {g.city === "hyderabad"
-              ? L(
-                  "హైదరాబాద్ · ఆగ్మార్క్‌నెట్ మోడల్ ధరలు",
-                  "Hyderabad · Agmarknet modal prices",
-                )
-              : L("రిటైల్ ధరలు", "Retail prices")}
-            {" · "}
             {L(
               `${g.rows.length} చోట్లు అమ్ముతున్నాయి`,
               `${g.rows.length} ${g.rows.length === 1 ? "place" : "places"} selling`,
             )}
-            {" · "}
-            {g.sameDate
-              ? L("చౌకది ముందు", "cheapest first")
-              : L("వేర్వేరు తేదీల ధరలు", "prices from different dates")}
           </p>
-          {/* Mixed dates: the gap between these prices may not be
-              true today, so the rows carry no ranking — no
-              "Cheapest" badge, no difference — just each price with
-              its own date (shown on its row below) and this note. */}
-          {!g.sameDate && (
-            <p className="mt-1.5 rounded-xl bg-[#fff7e0] px-3 py-2 text-xs font-bold leading-snug text-[#6b4e00] ring-1 ring-[#b7791f]/40">
-              {L(
-                "⚠️ వేర్వేరు తేదీల ధరలు — నేరుగా పోల్చలేము",
-                "⚠️ Prices from different dates — not directly comparable",
-              )}
-            </p>
-          )}
+          {/* Sort control for the merged list — two tappable pills,
+              choice remembered for the session (compareSort). The
+              list mixes retail and modal prices from different
+              dates, so "Lowest price" is honest only because every
+              row below is labelled with its price type and date. */}
+          <div
+            role="group"
+            aria-label={L("జాబితా క్రమం", "Sort the list")}
+            className="mt-2 flex gap-2"
+          >
+            <button
+              type="button"
+              onClick={() => setCompareSort("nearest")}
+              aria-pressed={compareSort === "nearest"}
+              className={`shrink-0 rounded-full px-3.5 py-2 text-sm font-extrabold shadow-sm ring-1 ring-black/10 ${
+                compareSort === "nearest"
+                  ? "bg-[var(--accent)] text-white"
+                  : "bg-white text-[#14532d]"
+              }`}
+            >
+              {L("📍 దగ్గరవి", "📍 Nearest")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCompareSort("price")}
+              aria-pressed={compareSort === "price"}
+              className={`shrink-0 rounded-full px-3.5 py-2 text-sm font-extrabold shadow-sm ring-1 ring-black/10 ${
+                compareSort === "price"
+                  ? "bg-[var(--accent)] text-white"
+                  : "bg-white text-[#14532d]"
+              }`}
+            >
+              {L("💰 తక్కువ ధర", "💰 Lowest price")}
+            </button>
+          </div>
+          {/* The merged list mixes retail and modal prices from
+              different dates and places — say so plainly, and point
+              at the per-row labels that keep it honest. */}
+          <p className="mt-2 rounded-xl bg-[#fff7e0] px-3 py-2 text-xs font-bold leading-snug text-[#6b4e00] ring-1 ring-[#b7791f]/40">
+            {L(
+              "⚠️ వేర్వేరు చోట్ల, వేర్వేరు తేదీలు, వేర్వేరు ధర రకాలు — ప్రతి వరుసలో దాని నగరం, ధర రకం, తేదీ చూడండి",
+              "⚠️ Different places, dates and price types — each row shows its own city, price type and date",
+            )}
+          </p>
           <div className="mt-1.5">
             {g.rows.map((l) => {
               const f = l.farm;
               const market = isMarketFarm(f);
               const listDate = market ? marketPriceDate(f, lang) : null;
-              const diff = l.priceInr - g.cheapest;
+              // Per-row labels that keep the merged list honest: the
+              // place's own city (Hyderabad for the Hyderabad side,
+              // the market's own district — Visakhapatnam, Vijayawada
+              // … — for the Vizag/AP side) and its price type
+              // (Agmarknet modal for Hyderabad markets, Retail
+              // everywhere else). The date rides on the line below.
+              const rowCity =
+                farmCity(f) === "hyderabad"
+                  ? L("హైదరాబాద్", "Hyderabad")
+                  : (f.district ?? L("ఆంధ్రప్రదేశ్", "Andhra Pradesh"));
+              const priceType =
+                marketPriceSource(f, lang) ?? L("రిటైల్", "Retail");
               return (
                 <div
                   key={l.id}
@@ -3427,6 +3476,9 @@ function HomeView({
                         {locationLine(f, lang)}
                       </span>
                       <span className="block text-[11px] font-semibold leading-snug text-[var(--dim)]">
+                        {rowCity} · {priceType}
+                      </span>
+                      <span className="block text-[11px] font-semibold leading-snug text-[var(--dim)]">
                         {listDate
                           ? lang === "en"
                             ? `Prices dated ${listDate}`
@@ -3443,28 +3495,6 @@ function HomeView({
                           /{unitPer(g.unit, lang)}
                         </span>
                       </span>
-                      {/* The price gap + "Cheapest" badge appear ONLY
-                          when every compared price is from the same
-                          date (g.sameDate — see the comparison memo).
-                          On mixed dates there is no ranking at all:
-                          each row already shows its own date, and
-                          the note above the rows says so. The gap
-                          label is worded as a DIFFERENCE ("₹16 extra
-                          vs cheapest"), never as a bare "₹16 more" —
-                          the bare form reads like a price of ₹16/kg. */}
-                      {g.sameDate &&
-                        (diff === 0 ? (
-                          <span className="rounded-full bg-[#e8f5e9] px-2 py-0.5 text-[11px] font-extrabold text-[#14532d] ring-1 ring-[#14532d]/25">
-                            ★ {L("అన్నిటికంటే చౌక", "Cheapest")}
-                          </span>
-                        ) : (
-                          <span className="text-[11px] font-extrabold text-[var(--terra)]">
-                            {L(
-                              `చౌకైన దాని కంటే ₹${diff.toLocaleString("en-IN")} ఎక్కువ`,
-                              `₹${diff.toLocaleString("en-IN")} extra vs cheapest`,
-                            )}
-                          </span>
-                        ))}
                     </span>
                   </div>
                   {f.hidePhone && <NumberHiddenNote className="pb-1.5" />}
@@ -3807,8 +3837,11 @@ function HomeView({
                 to show that market's own prices (the old standalone
                 price board is gone; its prices live in these rows
                 now). While a crop IS selected (search or pill), the
-                price COMPARISON replaces the sections: one card per
-                product+unit+CITY, cheapest first within each city.
+                price COMPARISON replaces the sections: ONE flat card
+                per product+unit with every place selling it, both
+                cities together, sorted Nearest / Lowest price (see
+                compareSort) — no Cheapest badge, no gap, each row
+                labelled with its own city, price type and date.
                 Clearing the search ("See all ✕" above) returns to
                 the sections. Every pin still scrolls to a card/row
                 that belongs to that exact place (scrollToFarm looks
