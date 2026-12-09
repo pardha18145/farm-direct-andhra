@@ -16,15 +16,18 @@ import { FarmMap, type MapFarmPlace } from "./MapView";
 import { FarmerForm, AddListingForm } from "./FarmerForm";
 import {
 PRODUCTS,
+farmCity,
 formatDistance,
 haversineKm,
 isMarketFarm,
 marketPriceDate,
+marketPriceSource,
 postedLabel,
 productEmoji,
 timeAgo,
 unitLabel,
 unitPer,
+type City,
 type Unit,
 } from "./data";
 import { useLang, LangToggle, type Lang } from "./i18n";
@@ -308,6 +311,17 @@ function whatsappUrl(
 }
 
 /**
+ * A place with a real phone number to call / WhatsApp. Hyderabad's
+ * Agmarknet markets have no published phone number — they store "" —
+ * so their cards show prices + directions only, never a dead tel: /
+ * wa.me link. (hide_phone farms always have a number, so this guard
+ * only ever hides buttons for the phone-less Agmarknet markets.)
+ */
+function hasPhone(farm: { phone: string }): boolean {
+  return farm.phone.trim().length > 0;
+}
+
+/**
  * Small verified tick shown next to a farm's name — ONLY when
  * farm.verified is true (set directly in Supabase by the pilot team;
  * the app never sets it and no farm is verified yet). Renders nothing
@@ -535,6 +549,13 @@ function ListingRequestActions({ listing }: { listing: Listing }) {
       // below stays selectable so the message can be copied by hand.
     }
   };
+
+  // No phone on file (Hyderabad's Agmarknet markets publish prices
+  // but no contact number) → the admin could never verify the sender
+  // against a farm phone, so the request pills are hidden entirely.
+  // Price-board rows are maintained by the daily refresh, not by
+  // seller requests.
+  if (!hasPhone(listing.farm)) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -910,7 +931,7 @@ function ListingCard({
             productTe={listing.productTe}
             productEn={listing.productEn}
           />
-        ) : (
+        ) : hasPhone(farm) ? (
           <>
             <a
               href={`tel:+91${farm.phone}`}
@@ -935,7 +956,7 @@ function ListingCard({
               <WhatsAppGlyph size={20} color="#ffffff" />
             </a>
           </>
-        )}
+        ) : null}
         <ShareButton
           href={listingShareUrl(listing, lang)}
           label={L(
@@ -1067,18 +1088,18 @@ function PlaceCard({
           </p>
           {farm.hidePhone ? (
             <NumberHiddenNote className="mt-1" />
-          ) : (
+          ) : hasPhone(farm) ? (
             <p className="mt-1 truncate text-sm font-semibold text-[var(--dim)]">
               📞 {farm.phone}
             </p>
-          )}
+          ) : null}
         </div>
       </div>
 
       <div className="mt-3 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
         {farm.hidePhone ? (
           <WhatsAppMainButton farm={farm} />
-        ) : (
+        ) : hasPhone(farm) ? (
           <>
             <a
               href={`tel:+91${farm.phone}`}
@@ -1103,7 +1124,7 @@ function PlaceCard({
               <WhatsAppGlyph size={20} color="#ffffff" />
             </a>
           </>
-        )}
+        ) : null}
         <ShareButton
           href={placeShareUrl(farm, lang)}
           label={L(
@@ -1247,6 +1268,31 @@ function HomeView({
 }) {
   const { lang, L } = useLang();
   const [search, setSearch] = useState(searchText.trim());
+  /**
+   * The price region on screen: "ap" (Andhra Pradesh — Visakhapatnam
+   * + the other AP Rythu Bazaars, the app as it was) or "hyd"
+   * (Hyderabad's four Agmarknet markets). ONE region at a time, so
+   * Vizag retail prices and Hyderabad modal prices are never shown
+   * side by side or compared against each other. Remembered in
+   * localStorage like the language choice; default is Andhra Pradesh.
+   */
+  const [city, setCityState] = useState<City>(() => {
+    try {
+      return window.localStorage.getItem("farm-direct-andhra-city") === "hyd"
+        ? "hyd"
+        : "ap";
+    } catch {
+      return "ap";
+    }
+  });
+  const setCity = (next: City) => {
+    setCityState(next);
+    try {
+      window.localStorage.setItem("farm-direct-andhra-city", next);
+    } catch {
+      /* choice just won't persist */
+    }
+  };
   const [mapUnavailable, setMapUnavailable] = useState(false);
   const [selectedFarmId, setSelectedFarmId] = useState<string | null>(null);
   const [selectSignal, setSelectSignal] = useState<{
@@ -1378,8 +1424,12 @@ function HomeView({
   } | null>(null);
 
   const listings = useMemo(
-    () => query.data?.listings ?? [],
-    [query.data],
+    // City-scoped: only this region's listings ever reach the cards,
+    // the comparison or the map — Vizag retail and Hyderabad modal
+    // prices are never listed or compared together.
+    () =>
+      (query.data?.listings ?? []).filter((l) => farmCity(l.farm) === city),
+    [query.data, city],
   );
   const today = query.data?.today ?? "";
 
@@ -1405,11 +1455,12 @@ function HomeView({
     // count and a spot in the map framing. A farm posted without a
     // location stays in the crop lists (its cards carry its village
     // text) but is never placed on the map at a made-up point.
+    // City-scoped too: pins belong to the region on screen.
     return base.filter(
       (f): f is Farm & { lat: number; lng: number } =>
-        farmCoords(f) !== null,
+        farmCity(f) === city && farmCoords(f) !== null,
     );
-  }, [query.data, listingFarms]);
+  }, [query.data, listingFarms, city]);
 
   /** Sheet/header count that calls markets markets, not farms. */
   const placesCountLabel = (list: Farm[]): string => {
@@ -1440,6 +1491,9 @@ function HomeView({
     const byFarm = new Map<string, { farm: Farm; items: Listing[] }>();
     for (const l of all) {
       if (!isMarketFarm(l.farm)) continue;
+      // City-scoped: a Hyderabad market's Agmarknet board never
+      // appears while Andhra Pradesh is on screen, and vice versa.
+      if (farmCity(l.farm) !== city) continue;
       const entry = byFarm.get(l.farm.id);
       if (entry) entry.items.push(l);
       else byFarm.set(l.farm.id, { farm: l.farm, items: [l] });
@@ -1447,7 +1501,7 @@ function HomeView({
     return [...byFarm.values()].sort(
       (a, b) => b.items.length - a.items.length,
     );
-  }, [boardQuery.data]);
+  }, [boardQuery.data, city]);
 
   /** One market's date label: its recorded price-list date, else
    *  the day its newest price was posted (never another market's date). */
@@ -2306,6 +2360,17 @@ function HomeView({
           `Tap a market to see its prices · ${bazaarsWithPrices} with prices · ${bazaarsWithoutPrices} without prices yet`,
         )}
       </p>
+      {/* Hyderabad only: say plainly that these are Agmarknet MODAL
+          prices — the government market rate, not a shop's retail
+          price — so nobody compares them with Vizag retail prices. */}
+      {city === "hyd" && (
+        <p className="mt-1.5 rounded-2xl bg-[#e8f5e9] px-3 py-2 text-xs font-bold leading-snug text-[#14532d] ring-1 ring-[#14532d]/25">
+          {L(
+            "ℹ️ ఇవి Agmarknet మోడల్ ధరలు — మార్కెట్ ధరలు. వైజాగ్ రిటైల్ ధరలతో నేరుగా పోల్చవద్దు.",
+            "ℹ️ These are Agmarknet modal prices — market rates. Don't compare them directly with Vizag retail prices.",
+          )}
+        </p>
+      )}
       <div ref={bazaarRef} className="mt-1.5">
         {marketFarms.map((f) => {
           const entry = boardByFarm.get(f.id);
@@ -2487,7 +2552,7 @@ function HomeView({
                   <div className="mt-2 flex items-center gap-2">
                     {f.hidePhone ? (
                       <WhatsAppMainButton farm={f} />
-                    ) : (
+                    ) : hasPhone(f) ? (
                       <>
                         <a
                           href={`tel:+91${f.phone}`}
@@ -2512,7 +2577,7 @@ function HomeView({
                           <WhatsAppGlyph size={20} color="#ffffff" />
                         </a>
                       </>
-                    )}
+                    ) : null}
                   </div>
                   <button
                     type="button"
@@ -2642,7 +2707,7 @@ function HomeView({
                   <div className="flex items-center gap-2 pb-2.5">
                     {f.hidePhone ? (
                       <WhatsAppMainButton farm={f} small />
-                    ) : (
+                    ) : hasPhone(f) ? (
                       <a
                         href={`tel:+91${f.phone}`}
                         aria-label={L(
@@ -2653,7 +2718,7 @@ function HomeView({
                       >
                         {L("📞 కాల్ చేయి", "📞 Call")}
                       </a>
-                    )}
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => showBoardOnMap(f.id, l.id)}
@@ -2829,6 +2894,51 @@ function HomeView({
                 </span>
               </span>
               <LangToggle className="shrink-0 shadow-[0_8px_22px_rgb(0_0_0/0.18)]" />
+            </div>
+            {/* City switch — Andhra Pradesh / Hyderabad. One region
+                at a time: the two boards come from different sources
+                (Vizag daily retail vs Agmarknet modal prices) and
+                must never be shown or compared together. Switching
+                re-scopes the pins, the sheet and the comparison to
+                that city; the choice is remembered like the language. */}
+            <div className="mt-2 flex justify-center">
+              <div
+                role="group"
+                aria-label={L(
+                  "నగరం: ఆంధ్రప్రదేశ్ / హైదరాబాద్",
+                  "City: Andhra Pradesh / Hyderabad",
+                )}
+                className="flex items-center gap-0.5 rounded-full bg-white/95 p-1 shadow-[0_8px_22px_rgb(0_0_0/0.18)] ring-1 ring-black/5"
+              >
+                {(["ap", "hyd"] as const).map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setCity(c)}
+                    aria-pressed={city === c}
+                    aria-label={
+                      c === "ap"
+                        ? L(
+                            "ఆంధ్రప్రదేశ్ ధరలు చూడండి",
+                            "Show Andhra Pradesh prices",
+                          )
+                        : L(
+                            "హైదరాబాద్ ధరలు చూడండి",
+                            "Show Hyderabad prices",
+                          )
+                    }
+                    className={`flex min-h-[2rem] items-center rounded-full px-3 py-1 text-[13px] font-extrabold leading-none transition-colors ${
+                      city === c
+                        ? "bg-[#14532d] text-white shadow-sm"
+                        : "text-[#14532d]"
+                    }`}
+                  >
+                    {c === "ap"
+                      ? L("ఆంధ్రప్రదేశ్", "Andhra Pradesh")
+                      : L("హైదరాబాద్", "Hyderabad")}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="mt-2">{searchField}</div>
             {chipsRow}
@@ -3293,7 +3403,7 @@ function FarmDetailView({
           <div className="px-4">
             {/* Big round action buttons, Snapchat-profile style */}
             <div className="flex items-start justify-center gap-8 py-5">
-              {!farm.hidePhone && (
+              {!farm.hidePhone && hasPhone(farm) && (
                 <a
                   href={`tel:+91${farm.phone}`}
                   aria-label={L(`${farm.farmerName} కు కాల్ చేయండి`, `Call ${farm.farmerName}`)}
@@ -3307,6 +3417,7 @@ function FarmDetailView({
                   </span>
                 </a>
               )}
+              {hasPhone(farm) && (
               <a
                 href={whatsappUrl(farm.phone, lang)}
                 target="_blank"
@@ -3321,6 +3432,7 @@ function FarmDetailView({
                   WhatsApp
                 </span>
               </a>
+              )}
               {dir && (
                 <a
                   href={dir}
@@ -3354,11 +3466,11 @@ function FarmDetailView({
             </div>
             {farm.hidePhone ? (
               <NumberHiddenNote className="-mt-1 text-center text-sm" />
-            ) : (
+            ) : hasPhone(farm) ? (
               <p className="-mt-1 text-center text-sm text-[var(--dim)]">
                 {L("మొబైల్ నంబర్:", "Mobile number:")} {farm.phone}
               </p>
-            )}
+            ) : null}
 
             <h2 className="font-display mt-6 text-xl font-extrabold text-[var(--text)]">
               {L(`ఇప్పుడు అమ్ముతున్నవి (${listings.length})`, `Selling now (${listings.length})`)}
@@ -3772,7 +3884,7 @@ function AccountTabView({ goSell, goFarm, goAdd }: { goSell: () => void; goFarm:
           <div key={f.id} className="rounded-[1.5rem] bg-[var(--surface)] p-3 shadow-sm ring-1 ring-black/5">
             <div className="flex items-center gap-3">
               {f.farmPhotoUrl ? (<img src={f.farmPhotoUrl} alt="" className="h-14 w-14 shrink-0 rounded-full object-cover" loading="lazy" />) : (<span className="font-display flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-xl font-bold text-white">{f.farmerName.charAt(0)}</span>)}
-              <div className="min-w-0 flex-1"><p className="font-display truncate text-lg font-extrabold text-[var(--text)]">{f.farmerName}<VerifiedTick farm={f} /></p><p className="truncate text-sm font-semibold text-[var(--dim)]">📍 {locationLine(f, lang)} · {L(`${countFor(f.id)} వస్తువులు`, `${countFor(f.id)} items`)}</p>{f.hidePhone ? <NumberHiddenNote /> : <p className="text-sm text-[var(--dim)]">{f.phone}</p>}</div>
+              <div className="min-w-0 flex-1"><p className="font-display truncate text-lg font-extrabold text-[var(--text)]">{f.farmerName}<VerifiedTick farm={f} /></p><p className="truncate text-sm font-semibold text-[var(--dim)]">📍 {locationLine(f, lang)} · {L(`${countFor(f.id)} వస్తువులు`, `${countFor(f.id)} items`)}</p>{f.hidePhone ? <NumberHiddenNote /> : hasPhone(f) ? <p className="text-sm text-[var(--dim)]">{f.phone}</p> : null}</div>
             </div>
             <div className="mt-3 flex gap-2">
               <button type="button" onClick={() => goFarm(f.id)} aria-label={L(`${f.farmerName} పొలం చూడండి`, `View ${f.farmerName}'s farm`)} className="flex-1 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-white">{L("పొలం చూడండి", "View farm")}</button>

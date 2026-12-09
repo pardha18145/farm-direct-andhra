@@ -350,7 +350,9 @@ export async function listListings(args: {
 }): Promise<ListingsResponse> {
   const search = args.search ?? "";
   const district = args.district ?? "";
-  const limit = args.limit ?? 100;
+  // Listings now span two cities (Vizag/AP + Hyderabad, ~140 rows):
+  // the old 100-row cap would silently drop a whole city's board.
+  const limit = args.limit ?? 200;
   const today = kolkataToday();
   const [farmRows, listingRows] = await Promise.all([
     fetchFarms(),
