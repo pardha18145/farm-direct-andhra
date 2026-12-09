@@ -317,9 +317,15 @@ input[type="search"]::-webkit-search-decoration {
     0 14px 32px rgb(0 0 0 / 0.5);
 }
 
+/* Selected place — pin tap or list-row tap. A thin outline alone
+ * was too easy to miss against the white cards (and invisible when
+ * the row sat below the fold), so the selected row/card also gets a
+ * pale green wash. background-image, not background-color, so it
+ * paints over the card's own background whatever the cascade does. */
 .map-selected {
-  outline: 2px solid var(--turmeric);
-  outline-offset: 2px;
+  outline: 3px solid #16a34a;
+  outline-offset: 1px;
+  background-image: linear-gradient(rgb(22 163 74 / 0.1), rgb(22 163 74 / 0.1));
 }
 
 /* While the vector tiles are still streaming in, the map canvas

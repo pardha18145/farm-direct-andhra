@@ -281,16 +281,16 @@ function productName(
 }
 
 function directionsUrl(farm: Farm): string | null {
-  // Only a farm with REAL coordinates gets coordinate directions; a
-  // farm without a location falls back to a name/locality search in
-  // the maps app — never directions to an invented point.
+  // Directions ONLY to the farm's own stored coordinates, as
+  // https://www.google.com/maps/dir/?api=1&destination=<lat>,<lng>
+  // — never a name/locality search (which can land on a different
+  // place with a similar name), never another place's point. A farm
+  // with no real coordinates gets no Directions button at all.
   const coords = farmCoords(farm);
-  return mapsDirectionsUrl({
-    label: locationLine(farm),
-    locality: farm.village || undefined,
-    region: farm.district || "Andhra Pradesh",
-    ...(coords ?? {}),
-  });
+  if (!coords) return null;
+  // Label left blank on purpose: placeTarget then takes the
+  // coordinates branch, so the destination is exactly "lat,lng".
+  return mapsDirectionsUrl({ label: "", ...coords });
 }
 
 /** Distance from the viewer to a farm, or null when either has no real location. */
@@ -2485,10 +2485,25 @@ function HomeView({
     autoExpandedFor.current = selectedFarmId;
     if (expandedBazaarMemory !== selectedFarmId)
       setExpandedBazaar(selectedFarmId);
-    // With a crop focus on this market, land on the compared crop's
-    // own price row inside the expanded prices, not just the row.
-    const focus = mapCropFocus;
-    const t = setTimeout(() => {
+    // Scrolling to the row lives in the selection-scroll effect
+    // below, which waits until the sheet is actually open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedFarmId, farms]);
+
+  // Scroll the selected place's row into view — but ONLY once the
+  // sheet is open. The old code scrolled immediately after asking
+  // the sheet to open, while it was still grid-rows-[0fr] in its
+  // 300 ms transition, so scrollIntoView was a no-op and the
+  // selected row sat below the fold, unhighlighted: exactly the
+  // reported bug (pin tapped, list opens, no row highlighted).
+  // Two passes: one fast (sheet already open) and one after the
+  // open transition has finished. scrollIntoView with block
+  // "nearest" is a no-op when the row is already visible, so the
+  // second pass is harmless.
+  useEffect(() => {
+    if (!selectedFarmId || !sheetExpanded) return;
+    const scroll = () => {
+      const focus = mapCropFocus;
       if (
         focus &&
         focus.farmId === selectedFarmId &&
@@ -2496,12 +2511,16 @@ function HomeView({
       )
         return;
       scrollToFarm(selectedFarmId);
-    }, 80);
-    return () => clearTimeout(t);
-    // scrollToFarm/scrollToListing/setExpandedBazaar are stable
-    // enough for this handoff.
+    };
+    const t1 = setTimeout(scroll, 90);
+    const t2 = setTimeout(scroll, 420);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+    // scrollToFarm/scrollToListing are stable enough for this handoff.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedFarmId, farms, mapCropFocus]);
+  }, [selectedFarmId, sheetExpanded, farms, mapCropFocus]);
 
   const handleMapSelect = (index: number | null) => {
     if (index === null) {
@@ -2512,22 +2531,13 @@ function HomeView({
     if (!farm) return;
     setSelectedFarmId(farm.id);
     // A pin tap should reveal that farm's card — open the sheet for it.
+    // Scrolling to the row is the selection-scroll effect's job: it
+    // waits until the sheet is actually open.
     setSheetExpanded(true);
-    // Landed on this pin from a crop comparison? The sheet opens on
-    // the compared crop's own price row (highlighted inside the
-    // market's expanded prices — the auto-expand effect above also
-    // scrolls there), not just the farm's generic card. A tap on any
-    // OTHER farm ends the crop focus: that farm's pin goes back to
-    // standing for its own first listing.
+    // A tap on any OTHER farm ends the crop focus: that farm's pin
+    // goes back to standing for its own first listing.
     const focus = mapCropFocus;
-    if (focus && focus.farmId === farm.id) {
-      setTimeout(() => {
-        if (!scrollToListing(focus.listingId)) scrollToFarm(farm.id);
-      }, 140);
-    } else {
-      if (focus) setMapCropFocus(null);
-      scrollToFarm(farm.id);
-    }
+    if (focus && focus.farmId !== farm.id) setMapCropFocus(null);
   };
 
   const handleCardSelect = (farmId: string) => {
@@ -2571,7 +2581,8 @@ function HomeView({
     setSelectedFarmId(focusFarmId);
     setSelectSignal({ index, nonce: Date.now() });
     setSheetExpanded(true);
-    scrollToFarm(focusFarmId);
+    // Scrolling to the row is the selection-scroll effect's job —
+    // it waits until the sheet is actually open.
     onFocusConsumed();
     // scrollToFarm/onFocusConsumed are stable enough for this one-shot handoff.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2763,10 +2774,15 @@ function HomeView({
     if ((e.target as HTMLElement).closest("[data-sheet-btn]")) return;
     const dy = e.clientY - d.startY;
     if (!d.moved) {
+      // A tap on the header toggles the sheet — closing it also
+      // clears the pin/row selection (the highlight must not linger
+      // on a list the buyer just put away).
+      if (sheetLevel === "open") setSelectedFarmId(null);
       setSheetLevel((prev) => (prev === "open" ? "closed" : "open"));
     } else if (dy < -30) {
       setSheetLevel("open");
     } else if (dy > 30) {
+      setSelectedFarmId(null);
       setSheetLevel("closed");
     }
   };
@@ -3099,6 +3115,9 @@ function HomeView({
               ? entry.items
               : entry.items.slice(0, 4)
             : [];
+          // Google Maps directions to this market's own stored
+          // coordinates — null when it has none, so no button.
+          const dir = directionsUrl(f);
           return (
             <div
               key={f.id}
@@ -3109,7 +3128,13 @@ function HomeView({
             >
               <button
                 type="button"
-                onClick={() => setExpandedBazaar(expanded ? null : f.id)}
+                onClick={() => {
+                  // Tapping the market row selects it too: its pin
+                  // pulses on the map and the row highlights — the
+                  // two-way half of the pin ↔ list selection.
+                  handleCardSelect(f.id);
+                  setExpandedBazaar(expanded ? null : f.id);
+                }}
                 aria-expanded={expanded}
                 aria-label={L(
                   `${f.farmerName} — ${expanded ? "ధరలు మూసివేయండి" : "ధరలు చూడండి"}`,
@@ -3239,6 +3264,20 @@ function HomeView({
                     ) : (
                       <span />
                     )}
+                    {dir && (
+                      <a
+                        href={dir}
+                        target="_blank"
+                        rel="noopener"
+                        aria-label={L(
+                          `${f.farmerName} కు దారి`,
+                          `Directions to ${f.farmerName}`,
+                        )}
+                        className="shrink-0 rounded-full bg-white px-4 py-2 text-sm font-extrabold text-[#14532d] shadow-md ring-1 ring-black/10"
+                      >
+                        {L("🧭 దారి", "🧭 Directions")}
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() => showBoardOnMap(f.id)}
@@ -3313,6 +3352,20 @@ function HomeView({
                         </a>
                       </>
                     ) : null}
+                    {dir && (
+                      <a
+                        href={dir}
+                        target="_blank"
+                        rel="noopener"
+                        aria-label={L(
+                          `${f.farmerName} కు దారి`,
+                          `Directions to ${f.farmerName}`,
+                        )}
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg shadow-md"
+                      >
+                        🧭
+                      </a>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -3451,6 +3504,9 @@ function HomeView({
                   : (f.district ?? L("ఆంధ్రప్రదేశ్", "Andhra Pradesh"));
               const priceType =
                 marketPriceSource(f, lang) ?? L("రిటైల్", "Retail");
+              // Google Maps directions to this place's own stored
+              // coordinates — null when it has none, so no button.
+              const dir = directionsUrl(f);
               return (
                 <div
                   key={l.id}
@@ -3461,7 +3517,15 @@ function HomeView({
                       : ""
                   }`}
                 >
-                  <div className="flex items-start gap-2.5 pb-1 pt-2.5">
+                  {/* Tapping the row itself selects this place: its
+                      pin pulses on the map (via handleCardSelect) and
+                      the row highlights — the two-way half of the
+                      pin ↔ list selection. The action buttons below
+                      keep their own taps. */}
+                  <div
+                    onClick={() => handleCardSelect(f.id)}
+                    className="flex cursor-pointer items-start gap-2.5 pb-1 pt-2.5"
+                  >
                     <span
                       aria-hidden
                       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg"
@@ -3529,6 +3593,20 @@ function HomeView({
                     >
                       {L("🗺️ మ్యాప్‌లో చూడండి", "🗺️ See on map")}
                     </button>
+                    {dir && (
+                      <a
+                        href={dir}
+                        target="_blank"
+                        rel="noopener"
+                        aria-label={L(
+                          `${f.farmerName} కు దారి`,
+                          `Directions to ${f.farmerName}`,
+                        )}
+                        className="shrink-0 rounded-full bg-white px-3.5 py-2.5 text-sm font-extrabold text-[#14532d] shadow ring-1 ring-black/10"
+                      >
+                        {L("🧭 దారి", "🧭 Directions")}
+                      </a>
+                    )}
                     {/* Crowd correction for this compared price:
                         freshness, ready-for-review flag, "Wrong
                         price?" — never changes the price itself. */}
@@ -3783,7 +3861,10 @@ function HomeView({
                   <button
                     type="button"
                     data-sheet-btn
-                    onClick={() => setSheetLevel("closed")}
+                    onClick={() => {
+                      setSelectedFarmId(null);
+                      setSheetLevel("closed");
+                    }}
                     aria-label={L("జాబితాను మూసివేయండి — పూర్తి మ్యాప్ చూడండి", "Close the list — see the full map")}
                     className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-sm font-bold text-[var(--dim)] shadow-md ring-1 ring-black/5"
                   >
