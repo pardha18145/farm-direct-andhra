@@ -199,7 +199,7 @@ function PillsRow({
   const { lang, L } = useLang();
   return (
     <div
-      className="no-scrollbar -mx-3 flex gap-1 overflow-x-auto px-3 pb-1 pt-2.5 [mask-image:linear-gradient(to_right,black_calc(100%-2.25rem),transparent)]"
+      className="no-scrollbar -mx-3 flex snap-x snap-proximity gap-1 overflow-x-auto px-3 pb-1 pt-2.5 [mask-image:linear-gradient(to_right,black_calc(100%-3.5rem),transparent)]"
       aria-label={L("ఎక్కువగా వెతికేవి", "Popular right now")}
     >
       {POPULAR_PILLS.map((p) => {
@@ -212,7 +212,7 @@ function PillsRow({
             onClick={() => onSearchTextChange(label)}
             aria-label={L(`${p.te} వెతకండి`, `Search ${p.en}`)}
             aria-pressed={active}
-            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-1.5 pl-2.5 pr-3 text-[13px] font-bold shadow-[0_5px_14px_rgb(0_0_0/0.16)] ring-1 ${
+            className={`flex shrink-0 snap-start items-center gap-1 whitespace-nowrap rounded-full py-1.5 pl-2.5 pr-3 text-[13px] font-bold shadow-[0_5px_14px_rgb(0_0_0/0.16)] ring-1 ${
               active
                 ? "bg-[#14532d] text-white ring-[#14532d]"
                 : "bg-white text-[#14532d] ring-black/5"
@@ -523,18 +523,15 @@ function ListingRequestActions({ listing }: { listing: Listing }) {
   // crypto.subtle doesn't even exist.) If the scramble somehow fails,
   // the hrefs fall back to the plain messages with no code line —
   // never a dead tap.
+  // There is deliberately NO "Didn't open?" fallback here (removed
+  // 2026-12-09): the three wa.me anchors above are the whole
+  // feature — no copy-message panel, no tabs, no Copy button.
   let ownerCode = "";
   try {
     ownerCode = makeOwnerCode(listing.farm.phone, listing.id);
   } catch {
     ownerCode = "";
   }
-  // The "Didn't open?" fallback is shared by all three pills: it opens
-  // one copyable-message panel with a small switcher for which request
-  // (sold out / back in stock, edit, delete) the message is for.
-  const [fallbackKind, setFallbackKind] =
-    useState<ListingRequestKind | null>(null);
-  const [copied, setCopied] = useState(false);
 
   const pillClass =
     "inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-sm font-bold text-[var(--leaf)] shadow-sm ring-1 ring-[var(--leaf)]/40";
@@ -543,20 +540,6 @@ function ListingRequestActions({ listing }: { listing: Listing }) {
     : L("అయిపోయిందని చెప్పండి", "Mark as sold out");
   const editLabel = L("✏️ సవరించండి", "✏️ Edit");
   const deleteLabel = L("🗑️ తొలగించండి", "🗑️ Delete");
-  const labelFor = (kind: ListingRequestKind) =>
-    kind === "edit" ? editLabel : kind === "delete" ? deleteLabel : stockLabel;
-
-  const shownKind = fallbackKind ?? "stock";
-  const plainMessage = listingRequestMessage(listing, lang, ownerCode, shownKind);
-  const copyMessage = async () => {
-    try {
-      await navigator.clipboard.writeText(plainMessage);
-      setCopied(true);
-    } catch {
-      // Clipboard is also blocked in insecure contexts — the textarea
-      // below stays selectable so the message can be copied by hand.
-    }
-  };
 
   // No phone on file → the admin could never verify the sender
   // against a farm phone, so the request pills are hidden entirely.
@@ -613,73 +596,6 @@ function ListingRequestActions({ listing }: { listing: Listing }) {
       >
         {deleteLabel}
       </a>
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          setFallbackKind((v) => (v === null ? "stock" : null));
-          setCopied(false);
-        }}
-        aria-expanded={fallbackKind !== null}
-        aria-label={L(
-          "WhatsApp తెరుచుకోకపోతే సందేశం కాపీ చేయండి",
-          "WhatsApp didn't open? Copy the message instead",
-        )}
-        className="text-xs font-semibold text-[var(--dim)] underline underline-offset-2"
-      >
-        {L("తెరుచుకోలేదా?", "Didn't open?")}
-      </button>
-      {fallbackKind !== null && (
-        <div
-          className="w-full rounded-xl bg-[var(--surface-alt)] p-3"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <p className="text-xs font-semibold text-[var(--dim)]">
-            {L(
-              "WhatsApp తెరుచుకోకపోతే, ఈ సందేశాన్ని కాపీ చేసి మీరే పంపండి:",
-              "If WhatsApp didn't open, copy this message and send it yourself:",
-            )}
-          </p>
-          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={L("ఏ అభ్యర్థన?", "Which request?")}>
-            {(["stock", "edit", "delete"] as ListingRequestKind[]).map(
-              (kind) => (
-                <button
-                  key={kind}
-                  type="button"
-                  onClick={() => {
-                    setFallbackKind(kind);
-                    setCopied(false);
-                  }}
-                  aria-pressed={shownKind === kind}
-                  className={
-                    shownKind === kind
-                      ? "rounded-full bg-[var(--leaf)] px-3 py-1 text-xs font-bold text-white"
-                      : "rounded-full bg-white px-3 py-1 text-xs font-bold text-[var(--leaf)] ring-1 ring-[var(--leaf)]/40"
-                  }
-                >
-                  {labelFor(kind)}
-                </button>
-              ),
-            )}
-          </div>
-          <textarea
-            readOnly
-            value={plainMessage}
-            rows={6}
-            aria-label={L("WhatsApp సందేశం", "WhatsApp message")}
-            className="mt-2 w-full rounded-lg bg-white p-2 text-xs text-[var(--text)] ring-1 ring-[var(--border)]"
-          />
-          <button
-            type="button"
-            onClick={copyMessage}
-            className="mt-2 rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-white"
-          >
-            {copied
-              ? L("కాపీ అయింది ✓", "Copied ✓")
-              : L("సందేశం కాపీ చేయండి", "Copy message")}
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -2124,6 +2040,24 @@ function HomeView({
    * cheapest offer. Null when no crop is selected, and the sheet
    * falls back to the farmers + bazaars sections.
    */
+  /**
+   * The price-list date of one listing as YYYY-MM-DD (Asia/Kolkata),
+   * for comparing whether two prices are from the same day. A market
+   * uses its recorded price-list date; an individual farmer uses the
+   * day the listing was posted. Null when no date is known — and an
+   * unknown date NEVER counts as "same date" (see below).
+   */
+  const priceDateKey = (l: Listing): string | null => {
+    if (isMarketFarm(l.farm)) return marketPriceDateIso(l.farm);
+    if (!l.createdAt) return null;
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(l.createdAt));
+  };
+
   const comparison = useMemo(() => {
     if (!search) return null;
     const terms = searchTerms(search);
@@ -2156,7 +2090,18 @@ function HomeView({
         const rows = [...byFarm.values()].sort(
           (a, b) => a.priceInr - b.priceInr,
         );
-        return { rep: g.rep, unit: g.unit, rows, cheapest: rows[0]?.priceInr ?? 0 };
+        // A price gap is only meaningful when every compared price
+        // is from the SAME date: MVP ₹26 (9 Dec) vs Patamata ₹42
+        // (24 Nov) is a 15-day-old price against today's, so the
+        // "₹16 more" gap may not be true today — showing it (or a
+        // "★ Cheapest" badge) would mislead. sameDate is true only
+        // when every row has a known date and all of them match; an
+        // unknown date never counts as same.
+        const keys = rows.map(priceDateKey);
+        const sameDate =
+          keys.length > 0 &&
+          keys.every((k) => k !== null && k === keys[0]);
+        return { rep: g.rep, unit: g.unit, rows, cheapest: rows[0]?.priceInr ?? 0, sameDate };
       })
       .sort((a, b) => b.rows.length - a.rows.length);
   }, [search, listings]);
@@ -3303,12 +3248,19 @@ function HomeView({
    * both languages, its unit and how many places sell it; then one
    * row per place, cheapest first — place name + village/district,
    * that place's price big, its OWN price date (a market's recorded
-   * list date — MVP 28 Nov 2026, Patamata 24 Nov 2026 — or the day
+   * list date — MVP 9 Dec 2026, Patamata 24 Nov 2026 — or the day
    * the listing was posted; never another place's date, never
-   * "today" for a stale list), a "★ Cheapest" tag on the lowest
-   * price and "₹N more" on every dearer row, and Call + See on map
-   * on every row (Call dials that place's own phone; See on map
-   * reuses showBoardOnMap — closes the sheet, flies to that pin).
+   * "today" for a stale list), and Call + See on map on every row
+   * (Call dials that place's own phone; See on map reuses
+   * showBoardOnMap — closes the sheet, flies to that pin).
+   * SAME-DATE RULE (2026-12-09): the "★ Cheapest" badge and the
+   * price gap appear ONLY when every compared price is from the
+   * same date (g.sameDate). On mixed dates there is NO ranking —
+   * no badge, no gap, just each price with its own date plus the
+   * "not directly comparable" note under the header. The gap label
+   * is worded as a difference ("₹16 extra vs cheapest" /
+   * "చౌకైన దాని కంటే ₹16 ఎక్కువ") — never a bare "₹16 more",
+   * which reads like a price of ₹16/kg.
    * The wrapper carries bazaarRef so a pin tap can still scroll to
    * the selected place's row (scrollToFarm looks there when the
    * bazaar rows are not rendered).
@@ -3339,8 +3291,22 @@ function HomeView({
               `${g.rows.length} ${g.rows.length === 1 ? "place" : "places"} selling`,
             )}
             {" · "}
-            {L("చౌకది ముందు", "cheapest first")}
+            {g.sameDate
+              ? L("చౌకది ముందు", "cheapest first")
+              : L("వేర్వేరు తేదీల ధరలు", "prices from different dates")}
           </p>
+          {/* Mixed dates: the gap between these prices may not be
+              true today, so the rows carry no ranking — no
+              "Cheapest" badge, no difference — just each price with
+              its own date (shown on its row below) and this note. */}
+          {!g.sameDate && (
+            <p className="mt-1.5 rounded-xl bg-[#fff7e0] px-3 py-2 text-xs font-bold leading-snug text-[#6b4e00] ring-1 ring-[#b7791f]/40">
+              {L(
+                "⚠️ వేర్వేరు తేదీల ధరలు — నేరుగా పోల్చలేము",
+                "⚠️ Prices from different dates — not directly comparable",
+              )}
+            </p>
+          )}
           <div className="mt-1.5">
             {g.rows.map((l) => {
               const f = l.farm;
@@ -3388,20 +3354,37 @@ function HomeView({
                           /{unitPer(g.unit, lang)}
                         </span>
                       </span>
-                      {diff === 0 ? (
-                        <span className="rounded-full bg-[#e8f5e9] px-2 py-0.5 text-[11px] font-extrabold text-[#14532d] ring-1 ring-[#14532d]/25">
-                          ★ {L("అన్నిటికంటే చౌక", "Cheapest")}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] font-extrabold text-[var(--terra)]">
-                          ₹{diff.toLocaleString("en-IN")}{" "}
-                          {L("ఎక్కువ", "more")}
-                        </span>
-                      )}
+                      {/* The price gap + "Cheapest" badge appear ONLY
+                          when every compared price is from the same
+                          date (g.sameDate — see the comparison memo).
+                          On mixed dates there is no ranking at all:
+                          each row already shows its own date, and
+                          the note above the rows says so. The gap
+                          label is worded as a DIFFERENCE ("₹16 extra
+                          vs cheapest"), never as a bare "₹16 more" —
+                          the bare form reads like a price of ₹16/kg. */}
+                      {g.sameDate &&
+                        (diff === 0 ? (
+                          <span className="rounded-full bg-[#e8f5e9] px-2 py-0.5 text-[11px] font-extrabold text-[#14532d] ring-1 ring-[#14532d]/25">
+                            ★ {L("అన్నిటికంటే చౌక", "Cheapest")}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-extrabold text-[var(--terra)]">
+                            {L(
+                              `చౌకైన దాని కంటే ₹${diff.toLocaleString("en-IN")} ఎక్కువ`,
+                              `₹${diff.toLocaleString("en-IN")} extra vs cheapest`,
+                            )}
+                          </span>
+                        ))}
                     </span>
                   </div>
                   {f.hidePhone && <NumberHiddenNote className="pb-1.5" />}
-                  <div className="flex items-center gap-2 pb-2.5">
+                  {/* Actions on a compared price — two rows so nothing
+                      is ever clipped on a narrow phone: Call + See on
+                      map first, then the crowd-correction items
+                      (freshness badge, ready flag, "Wrong price?")
+                      right-aligned on their own line. */}
+                  <div className="flex flex-wrap items-center gap-2 pb-2.5">
                     {f.hidePhone ? (
                       <WhatsAppMainButton farm={f} small />
                     ) : hasPhone(f) ? (
@@ -3423,14 +3406,14 @@ function HomeView({
                         `మ్యాప్‌లో ${f.farmerName} చూడండి`,
                         `See ${f.farmerName} on the map`,
                       )}
-                      className="shrink-0 rounded-full bg-white px-4 py-2.5 text-sm font-extrabold text-[#14532d] shadow ring-1 ring-black/10"
+                      className="shrink-0 rounded-full bg-white px-3.5 py-2.5 text-sm font-extrabold text-[#14532d] shadow ring-1 ring-black/10"
                     >
                       {L("🗺️ మ్యాప్‌లో చూడండి", "🗺️ See on map")}
                     </button>
                     {/* Crowd correction for this compared price:
                         freshness, ready-for-review flag, "Wrong
                         price?" — never changes the price itself. */}
-                    <span className="flex shrink-0 flex-wrap items-center gap-2">
+                    <span className="flex w-full flex-wrap items-center justify-end gap-x-2 gap-y-1">
                       <CheckedBadge listing={l} today={today} />
                       <CorrectionReadyNote entry={correctionSummary.get(l.id)} />
                       <WrongPriceButton
@@ -3703,8 +3686,8 @@ function HomeView({
             >
               <div className="max-h-[62dvh] min-h-0 overflow-y-auto overflow-x-hidden">
             {search && (
-              <div className="mt-2 flex items-center justify-between gap-2 rounded-full bg-[var(--turmeric)]/25 py-1.5 pl-3.5 pr-1.5 ring-1 ring-[var(--turmeric)]/50">
-                <p className="min-w-0 truncate text-sm font-bold text-[var(--text)]">
+              <div className="mt-2 flex items-start justify-between gap-2 rounded-[1.25rem] bg-[var(--turmeric)]/25 px-3.5 py-2 ring-1 ring-[var(--turmeric)]/50">
+                <p className="min-w-0 flex-1 text-sm font-bold leading-snug text-[var(--text)]">
                   {L(
                     `🗺️ “${search}” ఉన్న పొలాలే మ్యాప్‌లో ఉన్నాయి`,
                     `🗺️ Only farms with “${search}” are on the map`,
@@ -3717,7 +3700,7 @@ function HomeView({
                     "శోధన తుడిచి అన్ని పొలాలు చూడండి",
                     "Clear the search and see all farms",
                   )}
-                  className="shrink-0 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text)] shadow-sm ring-1 ring-black/5"
+                  className="mt-0.5 shrink-0 whitespace-nowrap rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text)] shadow-sm ring-1 ring-black/5"
                 >
                   {L("అన్నీ చూడండి ✕", "See all ✕")}
                 </button>

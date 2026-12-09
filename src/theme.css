@@ -318,8 +318,16 @@ input[type="search"]::-webkit-search-decoration {
 }
 
 .map-selected {
-  outline: 3px solid var(--turmeric);
+  outline: 2px solid var(--turmeric);
   outline-offset: 2px;
+}
+
+/* While the vector tiles are still streaming in, the map canvas
+ * shows this pale sage instead of the page cream — so a slow load
+ * reads as "map loading", not a broken blank. (Tiles themselves
+ * were verified loading from Meta's service; see the map stage.) */
+.maplibregl-canvas-container {
+  background: #e9ebe1;
 }
 
 /* Floating rows (chips, bottom carousel) scroll without a visible bar. */
