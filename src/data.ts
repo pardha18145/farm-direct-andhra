@@ -135,23 +135,20 @@ export const UNIT_PER_EN: Record<Unit, string> = {
 
 export type Lang = "te" | "en";
 
-/** The two price regions the app covers. "ap" is Andhra Pradesh
- * (Visakhapatnam + the other AP Rythu Bazaars); "hyd" is Hyderabad,
- * Telangana. A buyer sees ONE region at a time — never both mixed —
- * because the two boards come from different sources and different
- * price types (Vizag retail vs Agmarknet modal). */
-export type City = "ap" | "hyd";
-
 /**
- * Hyderabad's Rythu Bazars, by name. A market is Hyderabad's when
- * its loaded name matches one of these — the Supabase rows carry no
- * city column, and the names are the stable identifier (same pattern
- * as MARKET_PRICE_DATES below). Everything else is Andhra Pradesh.
+ * Markets HIDDEN from the app (rows stay in Supabase, dormant).
+ * Hyderabad's four Rythu Bazars (Falaknuma, Mehdipatnam, Erragadda,
+ * Saroornagar) were added 2026-12-09 with Agmarknet modal prices and
+ * a city switch — then removed the same day because the extra tab
+ * confused people. Their farm/listing rows were NOT deleted, so the
+ * city can come back later; until then no Hyderabad place or price
+ * may reach the UI. Matched by loaded name (same pattern as
+ * MARKET_PRICE_DATES below); everything else shows.
  */
-const HYDERABAD_MARKET_NAMES = /falaknuma|mehdipatnam|erragadda|saroornagar/i;
+const HIDDEN_MARKET_NAMES = /falaknuma|mehdipatnam|erragadda|saroornagar/i;
 
-export function farmCity(farm: { farmerName: string }): City {
-  return HYDERABAD_MARKET_NAMES.test(farm.farmerName) ? "hyd" : "ap";
+export function isHiddenMarketFarm(farm: { farmerName: string }): boolean {
+  return HIDDEN_MARKET_NAMES.test(farm.farmerName);
 }
 
 /**
@@ -172,10 +169,9 @@ export function isMarketFarm(farm: { farmerName: string }): boolean {
  *   reel list for 5 Dec 2026, loaded into Supabase on 2026-12-05.
  * - Patamata Rythu Bazaar (Vijayawada): retail list dated 24 Nov 2026
  *   (news-reported), loaded 2026-11-30. NOT 28 Nov — do not relabel.
- * - Falaknuma / Mehdipatnam / Erragadda / Saroornagar Rythu Bazaars
- *   (Hyderabad): Agmarknet modal-price lists dated 9 Dec 2026,
- *   loaded 2026-12-09. Modal prices, NOT Vizag retail — never mix
- *   them into the Vizag board; the app shows one city at a time.
+ * (Hyderabad's four markets were removed from the app 2026-12-09 —
+ * their date entries were dropped with them; the rows stay dormant
+ * in Supabase. If the city ever comes back, its dates go here again.)
  * A market with prices but no entry here returns null, and the UI
  * falls back to the listing's own posted date instead of inventing
  * one. Market prices go stale daily; the date is the price list's
@@ -188,28 +184,7 @@ export const MARKET_PRICE_DATES: Array<{
 }> = [
   { match: /\bmvp\b/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026" },
   { match: /patamata/i, te: "24 నవంబర్ 2026", en: "24 Nov 2026" },
-  { match: /falaknuma/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026" },
-  { match: /mehdipatnam/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026" },
-  { match: /erragadda/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026" },
-  { match: /saroornagar/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026" },
 ];
-
-/**
- * Where a market's prices come from, for the label under its section.
- * Hyderabad's four markets publish Agmarknet modal prices — the
- * government market rate, not a shop's retail price — so their board
- * says so plainly. Vizag/AP markets return null (their source is the
- * daily retail list, labelled by its date, not by a source name).
- */
-export function marketPriceSource(
-  farm: { farmerName: string },
-  lang: Lang,
-): string | null {
-  if (farmCity(farm) !== "hyd") return null;
-  return lang === "en"
-    ? "Agmarknet modal prices"
-    : "Agmarknet మోడల్ ధరలు";
-}
 
 /** The price-list date for one market, or null when it isn't recorded. */
 export function marketPriceDate(

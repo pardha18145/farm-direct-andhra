@@ -10,6 +10,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { APP_CONFIG } from "./config";
 import { getCurrentLang } from "./i18n";
+import { isHiddenMarketFarm } from "./data";
 
 /** Error copy in the interface language the user picked (EN/TE toggle). */
 const L = (te: string, en: string) =>
@@ -350,14 +351,20 @@ export async function listListings(args: {
 }): Promise<ListingsResponse> {
   const search = args.search ?? "";
   const district = args.district ?? "";
-  // Listings now span two cities (Vizag/AP + Hyderabad, ~140 rows):
-  // the old 100-row cap would silently drop a whole city's board.
+  // Cap kept at 200: total listings are ~140, and the old 100-row
+  // cap would silently drop a whole market's board.
   const limit = args.limit ?? 200;
   const today = kolkataToday();
-  const [farmRows, listingRows] = await Promise.all([
+  const [farmRowsAll, listingRows] = await Promise.all([
     fetchFarms(),
     fetchListings(),
   ]);
+  // Hyderabad's four markets stay dormant in Supabase but hidden
+  // from the app (removed 2026-12-09 — the extra city tab confused
+  // people). Filter here so no Hyderabad row ever reaches the UI.
+  const farmRows = farmRowsAll.filter(
+    (fr) => !isHiddenMarketFarm({ farmerName: fr.name }),
+  );
   const farmById = new Map(farmRows.map((f) => [f.id, f]));
   const terms = searchTerms(search);
   // The exact words the buyer typed — the ONLY text ever matched
@@ -448,6 +455,10 @@ export async function getFarm(args: { farmId: string }): Promise<{
   if (error) throw supaError("పొలం లోడ్ కాలేదు", "The farm couldn't load");
   const farmRow = (farmRows ?? [])[0] as SupaFarm | undefined;
   if (!farmRow) return { farm: null, listings: [], today };
+  // A hidden market (Hyderabad, dormant in Supabase) must not open
+  // from a stale direct link either — treat it as not found.
+  if (isHiddenMarketFarm({ farmerName: farmRow.name }))
+    return { farm: null, listings: [], today };
   const fo = farmOut(farmRow);
   const { data: listingRows, error: listError } = await supabase
     .from("listings")
