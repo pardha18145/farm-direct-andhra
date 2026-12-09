@@ -1713,6 +1713,19 @@ function HomeView({
   const [search, setSearch] = useState(searchText.trim());
   const [mapUnavailable, setMapUnavailable] = useState(false);
   const [selectedFarmId, setSelectedFarmId] = useState<string | null>(null);
+  // A pin tap can be trailed by the map's own background-click
+  // deselect for the SAME tap (the marker click bubbles to the map
+  // and MapLibre fires a map click too): the trailing null would
+  // clear the selection the tap just set — the first tap opens the
+  // sheet but loses its highlight, and only a second tap (selection
+  // null → id again) sticks. A deselect that arrives within a beat
+  // of a pin select is ignored; a real background tap to dismiss
+  // still clears, just not in that first beat.
+  const lastPinSelectAt = useRef(0);
+  // Bumped on EVERY pin tap, even for the same farm: a repeat tap
+  // is otherwise a complete React no-op (same selectedFarmId, same
+  // sheet level) with no way to re-run the highlight/scroll pass.
+  const [selectNonce, setSelectNonce] = useState(0);
   const [selectSignal, setSelectSignal] = useState<{
     index: number;
     nonce: number;
@@ -2441,35 +2454,22 @@ function HomeView({
     !mapUnavailable &&
     (places.length > 0 || query.isPending || (query.isError && !query.data));
 
-  const scrollToFarm = (farmId: string) => {
-    // A place's card lives in the farmers carousel — or, for a Rythu
-    // Bazaar, in the bazaars section's rows. Look in both.
-    const el =
-      listRef.current?.querySelector(`[data-farm-card="${farmId}"]`) ??
-      bazaarRef.current?.querySelector(`[data-farm-card="${farmId}"]`);
-    el?.scrollIntoView({
-      block: stage ? "nearest" : "center",
-      inline: "center",
-      behavior: "smooth",
-    });
-  };
+  /** The DOM node for a place's card/row — in the farmers carousel,
+   *  in a bazaar section's rows, or in a comparison row. Null when it
+   *  isn't rendered (yet). The selection-scroll poll below uses
+   *  these so it can check the row is actually on screen. */
+  const findFarmRow = (farmId: string): Element | null =>
+    listRef.current?.querySelector(`[data-farm-card="${farmId}"]`) ??
+    bazaarRef.current?.querySelector(`[data-farm-card="${farmId}"]`) ??
+    null;
 
-  /** Scroll one price row inside an expanded bazaar row into view.
-   *  Returns false when the row is not rendered (market collapsed or
-   *  the comparison view is showing instead), so callers can fall
-   *  back to the farm's own card/row. */
-  const scrollToListing = (listingId: string): boolean => {
-    const el = bazaarRef.current?.querySelector(
+  /** The DOM node for one price row inside an expanded bazaar row —
+   *  null when the market is collapsed or the comparison view is
+   *  showing instead (comparison rows carry no data-listing-row). */
+  const findListingRow = (listingId: string): Element | null =>
+    bazaarRef.current?.querySelector(
       `[data-listing-row="${listingId}"]`,
-    );
-    if (!el) return false;
-    el.scrollIntoView({
-      block: "nearest",
-      inline: "center",
-      behavior: "smooth",
-    });
-    return true;
-  };
+    ) ?? null;
 
   // When the selection lands on a Rythu Bazaar (a pin tap, a list
   // handoff), expand that market's own row so its prices are on
@@ -2491,44 +2491,70 @@ function HomeView({
   }, [selectedFarmId, farms]);
 
   // Scroll the selected place's row into view — but ONLY once the
-  // sheet is open. The old code scrolled immediately after asking
-  // the sheet to open, while it was still grid-rows-[0fr] in its
-  // 300 ms transition, so scrollIntoView was a no-op and the
-  // selected row sat below the fold, unhighlighted: exactly the
-  // reported bug (pin tapped, list opens, no row highlighted).
-  // Two passes: one fast (sheet already open) and one after the
-  // open transition has finished. scrollIntoView with block
-  // "nearest" is a no-op when the row is already visible, so the
-  // second pass is harmless.
+  // sheet is open, and only when the row is actually in the DOM and
+  // actually visible in the sheet. The old code fired scrollIntoView
+  // once at 90 ms and once at 420 ms: the 90 ms pass ran while the
+  // sheet was still grid-rows-[0fr] (content height ~0, a no-op),
+  // and the 420 ms pass was a single shot — a refetch, a remount, or
+  // the selection being cleared (see lastPinSelectAt above) cancelled
+  // it via this effect's cleanup, and a second tap on the same pin
+  // was a React no-op, so nothing ever retried. The first pin tap
+  // opened the sheet with no highlighted row; only a second tap
+  // recovered it. This loop instead polls until the row is on screen
+  // (bounded ~2 s), so transition timing, late renders and restarts
+  // can't lose it. Instant scrolling: a smooth scroll started while
+  // the sheet is still opening targets a layout that is still moving
+  // and ends short. Stops the moment the row is visible, so it never
+  // fights a scroll the buyer makes afterwards.
   useEffect(() => {
     if (!selectedFarmId || !sheetExpanded) return;
-    const scroll = () => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let ticks = 0;
+    const tick = () => {
+      if (cancelled) return;
+      ticks += 1;
       const focus = mapCropFocus;
-      if (
-        focus &&
-        focus.farmId === selectedFarmId &&
-        scrollToListing(focus.listingId)
-      )
-        return;
-      scrollToFarm(selectedFarmId);
+      const el =
+        (focus && focus.farmId === selectedFarmId
+          ? findListingRow(focus.listingId)
+          : null) ?? findFarmRow(selectedFarmId);
+      if (el) {
+        const container = el.closest("[data-sheet-scroll]");
+        const r = el.getBoundingClientRect();
+        const c = container?.getBoundingClientRect();
+        const visible =
+          !!c && r.top >= c.top - 4 && r.bottom <= c.bottom + 4;
+        if (visible) return; // on screen — done, no more polling
+        el.scrollIntoView({ block: "nearest", behavior: "auto" });
+      }
+      // Row not rendered yet (market accordion still opening) or
+      // still moving with the sheet transition — try again shortly.
+      if (ticks < 16) timer = setTimeout(tick, 120);
     };
-    const t1 = setTimeout(scroll, 90);
-    const t2 = setTimeout(scroll, 420);
+    timer = setTimeout(tick, 60);
     return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
     };
-    // scrollToFarm/scrollToListing are stable enough for this handoff.
+    // selectNonce: a repeat pin tap re-runs the pass even for the
+    // same farm. find* helpers are stable enough for this handoff.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedFarmId, sheetExpanded, farms, mapCropFocus]);
+  }, [selectedFarmId, sheetExpanded, farms, mapCropFocus, selectNonce]);
 
   const handleMapSelect = (index: number | null) => {
     if (index === null) {
+      // Trailing deselect for a pin tap just made — ignore it (see
+      // lastPinSelectAt above). A genuine background tap to dismiss
+      // the selection still clears it, just not in that first beat.
+      if (Date.now() - lastPinSelectAt.current < 600) return;
       setSelectedFarmId(null);
       return;
     }
     const farm = farms[index];
     if (!farm) return;
+    lastPinSelectAt.current = Date.now();
+    setSelectNonce((n) => n + 1);
     setSelectedFarmId(farm.id);
     // A pin tap should reveal that farm's card — open the sheet for it.
     // Scrolling to the row is the selection-scroll effect's job: it
@@ -2584,7 +2610,7 @@ function HomeView({
     // Scrolling to the row is the selection-scroll effect's job —
     // it waits until the sheet is actually open.
     onFocusConsumed();
-    // scrollToFarm/onFocusConsumed are stable enough for this one-shot handoff.
+    // handleCardSelect/onFocusConsumed are stable enough for this one-shot handoff.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusFarmId, farms]);
 
@@ -3414,8 +3440,8 @@ function HomeView({
    * date), remembered for the session (compareSortMemory). The amber
    * note under the header says the same in plain words.
    * The wrapper carries bazaarRef so a pin tap can still scroll to
-   * the selected place's row (scrollToFarm looks there when the
-   * bazaar rows are not rendered).
+   * the selected place's row (the selection-scroll poll looks there
+   * when the bazaar rows are not rendered).
    */
   const comparisonSection = comparison && (
     <div ref={bazaarRef} className="mt-2 flex flex-col gap-3">
@@ -3884,7 +3910,7 @@ function HomeView({
                   : "invisible grid-rows-[0fr] opacity-0"
               }`}
             >
-              <div className="max-h-[62dvh] min-h-0 overflow-y-auto overflow-x-hidden">
+              <div data-sheet-scroll className="max-h-[62dvh] min-h-0 overflow-y-auto overflow-x-hidden">
             {search && (
               <div className="mt-2 flex items-start justify-between gap-2 rounded-[1.25rem] bg-[var(--turmeric)]/25 px-3.5 py-2 ring-1 ring-[var(--turmeric)]/50">
                 <p className="min-w-0 flex-1 text-sm font-bold leading-snug text-[var(--text)]">
@@ -3925,8 +3951,8 @@ function HomeView({
                 labelled with its own city, price type and date.
                 Clearing the search ("See all ✕" above) returns to
                 the sections. Every pin still scrolls to a card/row
-                that belongs to that exact place (scrollToFarm looks
-                in both). */}
+                that belongs to that exact place (the selection-scroll
+                poll looks in both). */}
             {comparison ? (
               comparisonSection
             ) : (
