@@ -94,9 +94,10 @@ export function useLang(): LangContextValue {
 }
 
 /**
- * The EN / TE toggle: a small segmented pill (EN | TE) placed in the
+ * The TE / EN toggle: a small segmented pill (TE | EN) placed in the
  * top area of every screen, next to the search bar / header — never
- * hidden in a menu. The active side is deep green; tapping the other
+ * hidden in a menu. Telugu comes first: the TE side is on the left,
+ * EN on the right. The active side is deep green; tapping the other
  * side switches the whole interface and remembers the choice.
  */
 export function LangToggle({ className }: { className?: string }) {
@@ -122,8 +123,8 @@ export function LangToggle({ className }: { className?: string }) {
       aria-label={L("భాష: తెలుగు / English", "Language: English / Telugu")}
       className={`flex items-center gap-0.5 rounded-full bg-white p-1 shadow-[0_8px_20px_rgb(0_0_0/0.22)] ring-1 ring-black/10 ${className ?? ""}`}
     >
-      {seg("en", "EN", "Switch to English")}
       {seg("te", "TE", "తెలుగులోకి మార్చండి (Telugu)")}
+      {seg("en", "EN", "Switch to English")}
     </div>
   );
 }
