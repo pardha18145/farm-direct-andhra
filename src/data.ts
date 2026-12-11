@@ -242,7 +242,7 @@ export const MARKET_PRICE_DATES: Array<{
   /** The same date as YYYY-MM-DD (Asia/Kolkata) — for freshness math. */
   iso: string;
 }> = [
-  { match: /\bmvp\b/i, te: "10 డిసెంబర్ 2026", en: "10 Dec 2026", iso: "2026-12-10" },
+  { match: /\bmvp\b/i, te: "11 డిసెంబర్ 2026", en: "11 Dec 2026", iso: "2026-12-11" },
   { match: /patamata/i, te: "24 నవంబర్ 2026", en: "24 Nov 2026", iso: "2026-11-24" },
   { match: /falaknuma/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026", iso: "2026-12-09" },
   { match: /mehdipatnam/i, te: "9 డిసెంబర్ 2026", en: "9 Dec 2026", iso: "2026-12-09" },
